@@ -1,0 +1,1003 @@
+[
+  {
+    "example": "ex-02 closure",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "closure",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "all"
+                },
+                "suppliers": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Wiszelka Partners"
+                  ]
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "week_range",
+                  "from_week": 4,
+                  "to_week": 6
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "order_line_quantity",
+              "aggregation": {
+                "mode": "per_line",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 0,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-01 safety stock",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "drinks",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "category",
+                  "values": [
+                    "Drinks"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 30,
+                  "unit": "days_of_stock"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-04 calendar exception",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "cadence",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "all"
+                },
+                "suppliers": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Brenkhof Produktion"
+                  ]
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "recurrence",
+                  "every_weeks": 2,
+                  "start_week": 1,
+                  "end_week": null,
+                  "match": "other_weeks"
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "order_line_quantity",
+              "aggregation": {
+                "mode": "per_line",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 0,
+                  "unit": "units"
+                }
+              },
+              "conditions": [
+                {
+                  "kind": "unless",
+                  "measure": "start_stock",
+                  "at": "order_week",
+                  "operator": "<",
+                  "amount": {
+                    "value": 10,
+                    "unit": "days_of_stock"
+                  }
+                }
+              ],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-06 purchase budget",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "budget",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "exclude",
+                  "base": {
+                    "kind": "all"
+                  },
+                  "excluded": {
+                    "kind": "match",
+                    "field": "category",
+                    "values": [
+                      "Drinks"
+                    ]
+                  }
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "week_range",
+                  "from_week": 1,
+                  "to_week": 4
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "purchase_spend",
+              "aggregation": {
+                "mode": "sum",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 90000,
+                  "unit": "euros"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-11 initial country scope ambiguity",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [],
+      "data_facts": [],
+      "unresolved": [
+        {
+          "kind": "ambiguous_scope",
+          "field": "scope.products.supplier_country.quantifier",
+          "entities": [],
+          "description": "The instruction does not specify how to classify products with suppliers in several countries.",
+          "question": "Should a product qualify when at least one of its suppliers is in Thailand?",
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "example": "ex-11 country correction and clarified draft; original instruction remains in context",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "thai_group",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "supplier_country",
+                  "countries": [
+                    "Thailand"
+                  ],
+                  "quantifier": "any"
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 45,
+                  "unit": "days_of_stock"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "context:pending_request",
+                "planner_message"
+              ]
+            },
+            {
+              "draft_key": "others",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "exclude",
+                  "base": {
+                    "kind": "all"
+                  },
+                  "excluded": {
+                    "kind": "scope_of_draft",
+                    "draft_key": "thai_group",
+                    "dimension": "products"
+                  }
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 20,
+                  "unit": "days_of_stock"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "context:pending_request"
+              ]
+            }
+          ],
+          "source_refs": [
+            "context:pending_request",
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [
+        {
+          "entities": [
+            {
+              "entity_type": "supplier",
+              "name": "Mekoralis Trading"
+            }
+          ],
+          "field": "supplier.country",
+          "value": "Vietnam",
+          "scope": "current_case",
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-10 pallet decision from notes",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "pallets",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "all"
+                },
+                "suppliers": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Siamelle Naturals"
+                  ]
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "order_line_quantity",
+              "aggregation": {
+                "mode": "per_line",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "multiple_of",
+                "amount": {
+                  "value": 600,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "attachment:1/line:25"
+              ]
+            }
+          ],
+          "source_refs": [
+            "attachment:1/line:25"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-09 original four-week quantity from PDF",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "pantry",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "category",
+                  "values": [
+                    "Pantry"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 4,
+                  "unit": "weeks_of_stock"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "attachment:1/page:1"
+              ]
+            }
+          ],
+          "source_refs": [
+            "attachment:1/page:1"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-16 arrival-triggered maximum",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "household_max",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "category",
+                  "values": [
+                    "Household"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "start_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 28,
+                  "unit": "days_of_stock"
+                }
+              },
+              "conditions": [
+                {
+                  "kind": "only_if",
+                  "event": "new_order_arrival"
+                }
+              ],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-14 coconut quantity cap",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "coconut_cap",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "name_contains",
+                  "values": [
+                    "coconut"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Lotavana Foods"
+                  ]
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "quantity_sum",
+              "aggregation": {
+                "mode": "sum",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 3000,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-15 capacity overlay",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "renovation",
+              "kind": "data_change",
+              "scope": {
+                "products": {
+                  "kind": "all"
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Hamburg"
+                  ]
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "week_range",
+                  "from_week": 7,
+                  "to_week": 10
+                },
+                "start_policy": "planning_start"
+              },
+              "change": {
+                "field": "warehouse_capacity",
+                "operation": "multiply_base_value",
+                "factor": 0.4
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-07 remove",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "remove",
+          "targets": [
+            {
+              "rule_id": null,
+              "description": "The active Castorella Alimentos closure rule"
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-07 replace",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "replace",
+          "targets": [
+            {
+              "rule_id": null,
+              "description": "The active Castorella Alimentos closure in weeks 2 through 4"
+            }
+          ],
+          "rules": [
+            {
+              "draft_key": "new_closure",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "all"
+                },
+                "suppliers": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Castorella Alimentos"
+                  ]
+                },
+                "warehouses": {
+                  "kind": "all"
+                }
+              },
+              "time": {
+                "basis": "order_week",
+                "selection": {
+                  "kind": "week_range",
+                  "from_week": 6,
+                  "to_week": 8
+                },
+                "start_policy": "planning_start"
+              },
+              "measure": "order_line_quantity",
+              "aggregation": {
+                "mode": "per_line",
+                "group_by": []
+              },
+              "bound": {
+                "operator": "<=",
+                "amount": {
+                  "value": 0,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "planner_message"
+              ]
+            }
+          ],
+          "source_refs": [
+            "planner_message"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  },
+  {
+    "example": "ex-17 three approved CSV rows",
+    "draft": {
+      "schema_version": "1.0",
+      "operations": [
+        {
+          "action": "add",
+          "rules": [
+            {
+              "draft_key": "oat_hamburg",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Oat Drink 1 l"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Hamburg"
+                  ]
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 600,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "attachment:1/record:2"
+              ]
+            },
+            {
+              "draft_key": "oat_munich",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Oat Drink 1 l"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Munich"
+                  ]
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 400,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "attachment:1/record:3"
+              ]
+            },
+            {
+              "draft_key": "toothpaste",
+              "kind": "constraint",
+              "scope": {
+                "products": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Toothpaste 75 ml"
+                  ]
+                },
+                "suppliers": {
+                  "kind": "all"
+                },
+                "warehouses": {
+                  "kind": "match",
+                  "field": "name",
+                  "values": [
+                    "Munich"
+                  ]
+                }
+              },
+              "time": {
+                "basis": "stock_week",
+                "selection": {
+                  "kind": "planning_horizon"
+                },
+                "start_policy": "first_possible_new_arrival"
+              },
+              "measure": "end_stock",
+              "aggregation": {
+                "mode": "per_product_warehouse_week",
+                "group_by": []
+              },
+              "bound": {
+                "operator": ">=",
+                "amount": {
+                  "value": 250,
+                  "unit": "units"
+                }
+              },
+              "conditions": [],
+              "strength": {
+                "mode": "hard"
+              },
+              "source_refs": [
+                "attachment:1/record:5"
+              ]
+            }
+          ],
+          "source_refs": [
+            "attachment:1/record:2",
+            "attachment:1/record:3",
+            "attachment:1/record:5"
+          ]
+        }
+      ],
+      "data_facts": [],
+      "unresolved": []
+    }
+  }
+]

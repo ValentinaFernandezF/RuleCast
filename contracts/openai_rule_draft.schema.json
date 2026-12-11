@@ -1,0 +1,1063 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "1.0"
+      ]
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Operation"
+      }
+    },
+    "data_facts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DataFact"
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Unresolved"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "operations",
+    "data_facts",
+    "unresolved"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "EntityReference": {
+      "type": "object",
+      "properties": {
+        "entity_type": {
+          "type": "string",
+          "enum": [
+            "supplier",
+            "product",
+            "warehouse",
+            "unknown"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_type",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "TargetRule": {
+      "type": "object",
+      "properties": {
+        "rule_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "Selector": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "all"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "match"
+              ]
+            },
+            "field": {
+              "type": "string",
+              "enum": [
+                "name",
+                "sku",
+                "category",
+                "name_contains"
+              ]
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "values"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "supplier_country"
+              ]
+            },
+            "countries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "quantifier": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "any",
+                    "all"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "countries",
+            "quantifier"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "scope_of_draft"
+              ]
+            },
+            "draft_key": {
+              "type": "string"
+            },
+            "dimension": {
+              "type": "string",
+              "enum": [
+                "products",
+                "suppliers",
+                "warehouses"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "draft_key",
+            "dimension"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "all_of",
+                "any_of"
+              ]
+            },
+            "selectors": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Selector"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "selectors"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "exclude"
+              ]
+            },
+            "base": {
+              "$ref": "#/$defs/Selector"
+            },
+            "excluded": {
+              "$ref": "#/$defs/Selector"
+            }
+          },
+          "required": [
+            "kind",
+            "base",
+            "excluded"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "products": {
+          "$ref": "#/$defs/Selector"
+        },
+        "suppliers": {
+          "$ref": "#/$defs/Selector"
+        },
+        "warehouses": {
+          "$ref": "#/$defs/Selector"
+        }
+      },
+      "required": [
+        "products",
+        "suppliers",
+        "warehouses"
+      ],
+      "additionalProperties": false
+    },
+    "TimeSelection": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "planning_horizon"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "weeks"
+              ]
+            },
+            "weeks": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "weeks"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "week_range"
+              ]
+            },
+            "from_week": {
+              "type": "integer"
+            },
+            "to_week": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "from_week",
+            "to_week"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "from_week"
+              ]
+            },
+            "from_week": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "from_week"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "date_range"
+              ]
+            },
+            "from_date": {
+              "type": "string"
+            },
+            "to_date": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "from_date",
+            "to_date"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "recurrence"
+              ]
+            },
+            "every_weeks": {
+              "type": "integer"
+            },
+            "start_week": {
+              "type": "integer"
+            },
+            "end_week": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "match": {
+              "type": "string",
+              "enum": [
+                "matching_weeks",
+                "other_weeks"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "every_weeks",
+            "start_week",
+            "end_week",
+            "match"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "month"
+              ]
+            },
+            "year": {
+              "type": "integer"
+            },
+            "month": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "year",
+            "month"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Time": {
+      "type": "object",
+      "properties": {
+        "basis": {
+          "type": "string",
+          "enum": [
+            "order_week",
+            "stock_week",
+            "arrival_week"
+          ]
+        },
+        "selection": {
+          "$ref": "#/$defs/TimeSelection"
+        },
+        "start_policy": {
+          "type": "string",
+          "enum": [
+            "planning_start",
+            "first_possible_new_arrival",
+            "unspecified"
+          ]
+        }
+      },
+      "required": [
+        "basis",
+        "selection",
+        "start_policy"
+      ],
+      "additionalProperties": false
+    },
+    "Aggregation": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "per_line",
+            "per_order",
+            "per_product_warehouse_week",
+            "sum"
+          ]
+        },
+        "group_by": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "supplier",
+              "product",
+              "warehouse",
+              "week",
+              "month"
+            ]
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "group_by"
+      ],
+      "additionalProperties": false
+    },
+    "Amount": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "units",
+            "days_of_stock",
+            "weeks_of_stock",
+            "euros"
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ],
+      "additionalProperties": false
+    },
+    "Bound": {
+      "type": "object",
+      "properties": {
+        "operator": {
+          "type": "string",
+          "enum": [
+            "<=",
+            ">=",
+            "==",
+            "multiple_of"
+          ]
+        },
+        "amount": {
+          "$ref": "#/$defs/Amount"
+        }
+      },
+      "required": [
+        "operator",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "Condition": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unless",
+                "only_if"
+              ]
+            },
+            "measure": {
+              "type": "string",
+              "enum": [
+                "start_stock",
+                "end_stock"
+              ]
+            },
+            "at": {
+              "type": "string",
+              "enum": [
+                "order_week",
+                "stock_week",
+                "arrival_week"
+              ]
+            },
+            "operator": {
+              "type": "string",
+              "enum": [
+                "<",
+                "<=",
+                ">",
+                ">=",
+                "=="
+              ]
+            },
+            "amount": {
+              "$ref": "#/$defs/Amount"
+            }
+          },
+          "required": [
+            "kind",
+            "measure",
+            "at",
+            "operator",
+            "amount"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "only_if"
+              ]
+            },
+            "event": {
+              "type": "string",
+              "enum": [
+                "new_order_arrival"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "event"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Strength": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "hard"
+              ]
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "soft"
+              ]
+            },
+            "penalty_euros_per_measure_unit": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "penalty_euros_per_measure_unit"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Change": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "enum": [
+                "lane_price",
+                "lane_lead_time_weeks",
+                "lane_min_order_quantity",
+                "warehouse_capacity",
+                "warehouse_demand"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "set"
+              ]
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "field",
+            "operation",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "enum": [
+                "lane_price",
+                "lane_min_order_quantity",
+                "warehouse_capacity",
+                "warehouse_demand"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "multiply_base_value"
+              ]
+            },
+            "factor": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "field",
+            "operation",
+            "factor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "enum": [
+                "supplier_product_lane"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "add"
+              ]
+            },
+            "price_euros": {
+              "type": "number"
+            },
+            "lead_time_weeks": {
+              "type": "integer"
+            },
+            "min_order_quantity": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "field",
+            "operation",
+            "price_euros",
+            "lead_time_weeks",
+            "min_order_quantity"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Rule": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "draft_key": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "constraint"
+              ]
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            },
+            "time": {
+              "$ref": "#/$defs/Time"
+            },
+            "measure": {
+              "type": "string",
+              "enum": [
+                "end_stock",
+                "start_stock",
+                "order_line_quantity",
+                "order_quantity",
+                "order_count",
+                "quantity_sum",
+                "purchase_spend",
+                "stock_value",
+                "lost_sales",
+                "total_cost"
+              ]
+            },
+            "aggregation": {
+              "$ref": "#/$defs/Aggregation"
+            },
+            "bound": {
+              "$ref": "#/$defs/Bound"
+            },
+            "conditions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Condition"
+              }
+            },
+            "strength": {
+              "$ref": "#/$defs/Strength"
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "draft_key",
+            "kind",
+            "scope",
+            "time",
+            "measure",
+            "aggregation",
+            "bound",
+            "conditions",
+            "strength",
+            "source_refs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "draft_key": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "data_change"
+              ]
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            },
+            "time": {
+              "$ref": "#/$defs/Time"
+            },
+            "change": {
+              "$ref": "#/$defs/Change"
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "draft_key",
+            "kind",
+            "scope",
+            "time",
+            "change",
+            "source_refs"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Operation": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add"
+              ]
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Rule"
+              }
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "action",
+            "rules",
+            "source_refs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "replace"
+              ]
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TargetRule"
+              }
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Rule"
+              }
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "action",
+            "targets",
+            "rules",
+            "source_refs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "remove"
+              ]
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TargetRule"
+              }
+            },
+            "source_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "action",
+            "targets",
+            "source_refs"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DataFact": {
+      "type": "object",
+      "properties": {
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityReference"
+          }
+        },
+        "field": {
+          "type": "string",
+          "enum": [
+            "supplier.country",
+            "lane.price",
+            "lane.lead_time_weeks",
+            "lane.min_order_quantity",
+            "product.shelf_life_days",
+            "warehouse.capacity"
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "current_case"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "entities",
+        "field",
+        "value",
+        "scope",
+        "source_refs"
+      ],
+      "additionalProperties": false
+    },
+    "Unresolved": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ambiguous_entity",
+            "unknown_entity",
+            "ambiguous_scope",
+            "ambiguous_time",
+            "ambiguous_rule_reference",
+            "missing_information",
+            "unsupported_concept"
+          ]
+        },
+        "field": {
+          "type": "string"
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityReference"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "field",
+        "entities",
+        "description",
+        "question",
+        "source_refs"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "title": "RuleCast proposed OpenAI rule draft v1.0"
+}
