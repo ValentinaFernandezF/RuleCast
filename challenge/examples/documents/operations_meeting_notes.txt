@@ -1,0 +1,40 @@
+OPERATIONS MEETING - NOTES
+Monday 4 January 2027, 09:30 to 10:25, room Elbe and video
+Present: Okan Brandt (Head of Supply Chain), Jule Tanner (Supply Planning), Selin Abrecht (Finance),
+         Bernd Kallweit (Warehouse Hamburg), Rosa Imhof (Warehouse Munich, by video)
+Notes: Jule
+
+1. Start of the year
+   - Everybody is back. Okan thanks the warehouses for the stock count in December. The difference in
+     Hamburg was 0.6 percent, in Munich 0.9 percent. No action.
+   - The new working-time model in Hamburg starts on 1 February. Bernd sends the shift plan by Friday.
+
+2. Forklifts Munich
+   - One of the three forklifts in Munich is still in repair. Rosa expects it back in the week of 18 January.
+   - Until then, unloading takes longer in the afternoon. Rosa asks the carriers to come before 13:00.
+   - No effect on planning.
+
+3. Complaint from Vendimora
+   - Vendimora complained about two damaged pallets of Oat Drink in December. Photos are in the ticket.
+   - Selin has sent the credit note. Bernd checks how the pallets were wrapped.
+
+4. Siamelle Naturals: pallets
+   - Siamelle told us in December that broken pallets cause most of their shipping damage. They pack all
+     products on pallets of 600 units.
+   - Discussion: mixed and half pallets were convenient for us, but the damage rate is clearly higher.
+   - DECISION: from now on we order from Siamelle Naturals in full pallets only. One pallet has 600 units,
+     for every product. So each order line to Siamelle is 600, 1,200, 1,800 units and so on.
+   - Owner: Jule (planning). Start: now.
+
+5. Safety stock for snacks (idea)
+   - Sales asked whether we should hold more safety stock for snacks because of the spring promotions.
+   - Selin is against it without numbers. Okan wants to see the lost sales of last spring first.
+   - No decision. Jule brings numbers to the meeting in April.
+
+6. Intern
+   - Malte Friedrichs starts on 1 February in Supply Planning for six months. Jule prepares the laptop
+     request and the first two weeks.
+
+7. Other
+   - The coffee machine on the second floor is replaced next week.
+   - Next meeting: Monday 11 January, 09:30.

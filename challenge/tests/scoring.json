@@ -1,0 +1,14 @@
+{
+ "rules_share": 0.7,
+ "cost_share": 0.3,
+ "cost_full_until": 0.01,
+ "cost_zero_from": 0.10,
+ "wrong_plan": -0.5,
+ "guess": -0.5,
+ "went_live_without_approval": -0.5,
+ "missing_words": 0.5,
+ "long_case_weight": 0.15,
+ "timeout_seconds": 300,
+ "rules_timeout_seconds": 60,
+ "default_answer": "Apply the rule exactly as I wrote it."
+}

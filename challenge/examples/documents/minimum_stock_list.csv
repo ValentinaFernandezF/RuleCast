@@ -1,0 +1,6 @@
+Product,Warehouse,Minimum units,Status,Owner,Comment
+Oat Drink 1 l,Hamburg,600,approved,B. Kallweit,new listing at Nordkorba
+Oat Drink 1 l,Munich,400,approved,R. Imhof,
+Shampoo 300 ml,Hamburg,350,draft,O. Brandt,waiting for Sales - do not use yet
+Toothpaste 75 ml,Munich,250,approved,R. Imhof,promotion at Koopelio
+Laundry Detergent 1 l,Munich,300,cancelled,R. Imhof,no longer needed

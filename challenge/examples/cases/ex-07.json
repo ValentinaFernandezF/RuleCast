@@ -1,0 +1,72 @@
+{
+ "id": "ex-07",
+ "level": 2,
+ "title": "Replace a rule, then remove it",
+ "core": false,
+ "turns": [
+  {
+   "say": "Do not order from Castorella Alimentos in weeks 2 to 4.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265368.7,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "No order goes to Castorella Alimentos in weeks 2 to 4.",
+      "checks": [
+       {
+        "type": "line_max",
+        "items": [[6,7,1,2,0,null], [6,7,1,3,0,null], [6,7,1,4,0,null], [6,7,2,2,0,null], [6,7,2,3,0,null], [6,7,2,4,0,null], [6,11,1,2,0,null], [6,11,1,3,0,null], [6,11,1,4,0,null], [6,11,2,2,0,null], [6,11,2,3,0,null], [6,11,2,4,0,null], [6,17,1,2,0,null], [6,17,1,3,0,null], [6,17,1,4,0,null], [6,17,2,2,0,null], [6,17,2,3,0,null], [6,17,2,4,0,null], [6,18,1,2,0,null], [6,18,1,3,0,null], [6,18,1,4,0,null], [6,18,2,2,0,null], [6,18,2,3,0,null], [6,18,2,4,0,null], [6,27,1,2,0,null], [6,27,1,3,0,null], [6,27,1,4,0,null], [6,27,2,2,0,null], [6,27,2,3,0,null], [6,27,2,4,0,null]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  },
+  {
+   "say": "Change of plan: the Castorella closure is in weeks 6 to 8, not in weeks 2 to 4. Replace the old rule.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R2"],
+    "reference_cost": 265553.06,
+    "rules": [
+     {
+      "rule": "R2",
+      "description": "No order goes to Castorella Alimentos in weeks 6 to 8.",
+      "checks": [
+       {
+        "type": "line_max",
+        "items": [[6,7,1,6,0,null], [6,7,1,7,0,null], [6,7,1,8,0,null], [6,7,2,6,0,null], [6,7,2,7,0,null], [6,7,2,8,0,null], [6,11,1,6,0,null], [6,11,1,7,0,null], [6,11,1,8,0,null], [6,11,2,6,0,null], [6,11,2,7,0,null], [6,11,2,8,0,null], [6,17,1,6,0,null], [6,17,1,7,0,null], [6,17,1,8,0,null], [6,17,2,6,0,null], [6,17,2,7,0,null], [6,17,2,8,0,null], [6,18,1,6,0,null], [6,18,1,7,0,null], [6,18,1,8,0,null], [6,18,2,6,0,null], [6,18,2,7,0,null], [6,18,2,8,0,null], [6,27,1,6,0,null], [6,27,1,7,0,null], [6,27,1,8,0,null], [6,27,2,6,0,null], [6,27,2,7,0,null], [6,27,2,8,0,null]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  },
+  {
+   "say": "Castorella found a solution. Remove the closure rule completely.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": [],
+    "reference_cost": 265371.36,
+    "rules": [],
+    "data_changes": {}
+   }
+  }
+ ]
+}

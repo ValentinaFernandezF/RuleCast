@@ -1,0 +1,37 @@
+{
+ "id": "ex-10",
+ "level": 3,
+ "title": "A decision in meeting notes",
+ "core": false,
+ "turns": [
+  {
+   "say": "These are the notes of Monday's operations meeting. Please put the decision about Siamelle into the plan.",
+   "files": ["operations_meeting_notes.txt"],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 266165.54,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "Each order line to Siamelle Naturals is a multiple of 600 units.",
+      "checks": [
+       {
+        "type": "multiple",
+        "suppliers": [4],
+        "products": null,
+        "warehouses": null,
+        "weeks": null,
+        "multiple": 600
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

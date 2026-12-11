@@ -1,0 +1,53 @@
+{
+ "id": "ex-17",
+ "level": 3,
+ "title": "Minimum stock from a CSV list",
+ "core": false,
+ "turns": [
+  {
+   "say": "The warehouse team keeps this list of minimum stock levels. Apply the minimums that are approved.",
+   "files": ["minimum_stock_list.csv"],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1", "R2", "R3"],
+    "reference_cost": 265821.36,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "Hamburg has at least 600 units of Oat Drink 1 l at the end of each week.",
+      "checks": [
+       {
+        "type": "end_stock_min",
+        "items": [[10,1,3,600], [10,1,4,600], [10,1,5,600], [10,1,6,600], [10,1,7,600], [10,1,8,600], [10,1,9,600], [10,1,10,600], [10,1,11,600], [10,1,12,600], [10,1,13,600]]
+       }
+      ]
+     },
+     {
+      "rule": "R2",
+      "description": "Munich has at least 400 units of Oat Drink 1 l at the end of each week.",
+      "checks": [
+       {
+        "type": "end_stock_min",
+        "items": [[10,2,3,400], [10,2,4,400], [10,2,5,400], [10,2,6,400], [10,2,7,400], [10,2,8,400], [10,2,9,400], [10,2,10,400], [10,2,11,400], [10,2,12,400], [10,2,13,400]]
+       }
+      ]
+     },
+     {
+      "rule": "R3",
+      "description": "Munich has at least 250 units of Toothpaste 75 ml at the end of each week.",
+      "checks": [
+       {
+        "type": "end_stock_min",
+        "items": [[23,2,3,250], [23,2,4,250], [23,2,5,250], [23,2,6,250], [23,2,7,250], [23,2,8,250], [23,2,9,250], [23,2,10,250], [23,2,11,250], [23,2,12,250], [23,2,13,250]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

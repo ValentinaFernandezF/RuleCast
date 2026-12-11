@@ -1,0 +1,40 @@
+{
+ "id": "ex-14",
+ "level": 5,
+ "title": "A limit for a group of products that the data does not name",
+ "core": false,
+ "turns": [
+  {
+   "say": "A poor coconut harvest limits Lotavana Foods to 3,000 units of coconut products this quarter. Buy the rest elsewhere, even at a higher price.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265893.72,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "All orders of coconut products to Lotavana Foods in weeks 1 to 13 together have at most 3,000 units.",
+      "checks": [
+       {
+        "type": "sum",
+        "measure": "quantity",
+        "suppliers": [1],
+        "products": [1, 7, 14],
+        "warehouses": null,
+        "weeks": null,
+        "op": "<=",
+        "value": 3000,
+        "penalty": null
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

@@ -1,0 +1,33 @@
+{
+ "id": "ex-08",
+ "level": 3,
+ "title": "A closure in a long email thread",
+ "core": false,
+ "turns": [
+  {
+   "say": "Please read this thread with Brenkhof and make sure the plan follows what they wrote.",
+   "files": ["brenkhof_thread.eml"],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265415.87,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "No order goes to Brenkhof Produktion in weeks 4 and 5 (25 January to 7 February 2027).",
+      "checks": [
+       {
+        "type": "line_max",
+        "items": [[2,8,1,4,0,null], [2,8,1,5,0,null], [2,8,2,4,0,null], [2,8,2,5,0,null], [2,9,1,4,0,null], [2,9,1,5,0,null], [2,9,2,4,0,null], [2,9,2,5,0,null], [2,10,1,4,0,null], [2,10,1,5,0,null], [2,10,2,4,0,null], [2,10,2,5,0,null], [2,12,1,4,0,null], [2,12,1,5,0,null], [2,12,2,4,0,null], [2,12,2,5,0,null], [2,14,1,4,0,null], [2,14,1,5,0,null], [2,14,2,4,0,null], [2,14,2,5,0,null], [2,19,1,4,0,null], [2,19,1,5,0,null], [2,19,2,4,0,null], [2,19,2,5,0,null], [2,21,1,4,0,null], [2,21,1,5,0,null], [2,21,2,4,0,null], [2,21,2,5,0,null], [2,23,1,4,0,null], [2,23,1,5,0,null], [2,23,2,4,0,null], [2,23,2,5,0,null], [2,24,1,4,0,null], [2,24,1,5,0,null], [2,24,2,4,0,null], [2,24,2,5,0,null], [2,26,1,4,0,null], [2,26,1,5,0,null], [2,26,2,4,0,null], [2,26,2,5,0,null]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

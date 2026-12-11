@@ -1,0 +1,51 @@
+{
+ "id": "ex-15",
+ "level": 5,
+ "title": "A capacity that changes over time",
+ "core": false,
+ "turns": [
+  {
+   "say": "We renovate the Hamburg warehouse in weeks 7 to 10. In these weeks, only 40% of its capacity is available.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265755.95,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "In weeks 7 to 10, the Hamburg warehouse holds at most 40% of its capacity.",
+      "checks": []
+     }
+    ],
+    "data_changes": {
+     "capacity": [
+      {
+       "warehouse": 1,
+       "week": 7,
+       "capacity": 34400
+      },
+      {
+       "warehouse": 1,
+       "week": 8,
+       "capacity": 34400
+      },
+      {
+       "warehouse": 1,
+       "week": 9,
+       "capacity": 34400
+      },
+      {
+       "warehouse": 1,
+       "week": 10,
+       "capacity": 34400
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

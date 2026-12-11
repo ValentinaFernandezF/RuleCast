@@ -1,0 +1,33 @@
+{
+ "id": "ex-02",
+ "level": 1,
+ "title": "Supplier closure",
+ "core": false,
+ "turns": [
+  {
+   "say": "Wiszelka Partners moves to a new factory. Do not order anything from them in weeks 4, 5 and 6.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265548.87,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "No order goes to Wiszelka Partners in weeks 4 to 6.",
+      "checks": [
+       {
+        "type": "line_max",
+        "items": [[5,10,1,4,0,null], [5,10,1,5,0,null], [5,10,1,6,0,null], [5,10,2,4,0,null], [5,10,2,5,0,null], [5,10,2,6,0,null], [5,16,1,4,0,null], [5,16,1,5,0,null], [5,16,1,6,0,null], [5,16,2,4,0,null], [5,16,2,5,0,null], [5,16,2,6,0,null], [5,18,1,4,0,null], [5,18,1,5,0,null], [5,18,1,6,0,null], [5,18,2,4,0,null], [5,18,2,5,0,null], [5,18,2,6,0,null], [5,22,1,4,0,null], [5,22,1,5,0,null], [5,22,1,6,0,null], [5,22,2,4,0,null], [5,22,2,5,0,null], [5,22,2,6,0,null], [5,24,1,4,0,null], [5,24,1,5,0,null], [5,24,1,6,0,null], [5,24,2,4,0,null], [5,24,2,5,0,null], [5,24,2,6,0,null], [5,25,1,4,0,null], [5,25,1,5,0,null], [5,25,1,6,0,null], [5,25,2,4,0,null], [5,25,2,5,0,null], [5,25,2,6,0,null], [5,26,1,4,0,null], [5,26,1,5,0,null], [5,26,1,6,0,null], [5,26,2,4,0,null], [5,26,2,5,0,null], [5,26,2,6,0,null], [5,27,1,4,0,null], [5,27,1,5,0,null], [5,27,1,6,0,null], [5,27,2,4,0,null], [5,27,2,5,0,null], [5,27,2,6,0,null], [5,29,1,4,0,null], [5,29,1,5,0,null], [5,29,1,6,0,null], [5,29,2,4,0,null], [5,29,2,5,0,null], [5,29,2,6,0,null], [5,30,1,4,0,null], [5,30,1,5,0,null], [5,30,1,6,0,null], [5,30,2,4,0,null], [5,30,2,5,0,null], [5,30,2,6,0,null]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

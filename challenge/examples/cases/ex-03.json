@@ -1,0 +1,33 @@
+{
+ "id": "ex-03",
+ "level": 1,
+ "title": "Minimum stock in units",
+ "core": false,
+ "turns": [
+  {
+   "say": "We always want at least 500 units of Olive Oil 500 ml in each warehouse at the end of the week.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 266908.11,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "Each warehouse has at least 500 units of Olive Oil 500 ml at the end of each week.",
+      "checks": [
+       {
+        "type": "end_stock_min",
+        "items": [[17,1,4,500], [17,1,5,500], [17,1,6,500], [17,1,7,500], [17,1,8,500], [17,1,9,500], [17,1,10,500], [17,1,11,500], [17,1,12,500], [17,1,13,500], [17,2,4,500], [17,2,5,500], [17,2,6,500], [17,2,7,500], [17,2,8,500], [17,2,9,500], [17,2,10,500], [17,2,11,500], [17,2,12,500], [17,2,13,500]]
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+{
+ "id": "ex-06",
+ "level": 2,
+ "title": "Budget with an exception",
+ "core": false,
+ "turns": [
+  {
+   "say": "In weeks 1 to 4, spend at most 90,000 euros on purchases in total. Drinks do not count for this limit.",
+   "files": [],
+   "expect": ["proposal"],
+   "mention": [],
+   "if_question": null,
+   "answers_previous": false,
+   "after_approval": {
+    "new_rules": ["R1"],
+    "reference_cost": 265395.8,
+    "rules": [
+     {
+      "rule": "R1",
+      "description": "The orders of weeks 1 to 4, without drinks, cost at most 90,000 euros in total.",
+      "checks": [
+       {
+        "type": "sum",
+        "measure": "spend",
+        "suppliers": null,
+        "products": [1, 2, 3, 4, 5, 6, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+        "warehouses": null,
+        "weeks": [1, 2, 3, 4],
+        "op": "<=",
+        "value": 90000,
+        "penalty": null
+       }
+      ]
+     }
+    ],
+    "data_changes": {}
+   }
+  }
+ ]
+}
