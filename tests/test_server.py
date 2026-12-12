@@ -1,9 +1,11 @@
 """Exercise the merged dashboard and planning routes on one HTTP server."""
 
+from contextlib import closing
 from http.client import HTTPConnection, IncompleteRead
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -182,11 +184,15 @@ class ServerTests(unittest.TestCase):
 
     def test_identical_active_rules_are_grouped_and_cannot_be_proposed_again(self):
         draft = her_draft("ex-02 closure")
-        for key in ("first_copy", "second_copy"):
-            draft["operations"][0]["rules"][0]["draft_key"] = key
-            resolution = resolve(draft, Catalog.load(self.service.db))
-            self.service.rules.add_pending(resolution)
-            self.service.rules.approve()
+        resolution = resolve(draft, Catalog.load(self.service.db))
+        self.service.rules.add_pending(resolution)
+        self.service.rules.approve()
+        legacy = self.service.rules.add_pending(resolution)
+        # Simulate the duplicate left by an older version of the service.
+        with closing(sqlite3.connect(self.service.db)) as connection, connection:
+            connection.execute(
+                "UPDATE rulecast_rule SET status='active', rule_id='R2' WHERE change_set=?", (legacy,))
+            connection.execute("UPDATE rulecast_change_set SET status='approved' WHERE id=?", (legacy,))
         self.assertEqual(len(self.request_json("GET", "/rules")["rules"]), 2)
         groups = self.request_json("GET", "/rules?details=1")["rules"]
         self.assertEqual([group["rule_ids"] for group in groups], [["R1", "R2"]])
@@ -198,6 +204,24 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(reply["code"], "already_active")
         self.assertIsNone(self.service.rules.pending_id())
         solve.assert_not_called()
+
+    def test_approval_rejects_an_identical_rule_without_publishing(self):
+        draft = her_draft("ex-02 closure")
+        resolution = resolve(draft, Catalog.load(self.service.db))
+        self.service.rules.add_pending(resolution)
+        self.service.rules.approve()
+        previous = {"orders": [], "cost": 100}
+        self.service.plans.publish(previous)
+
+        draft["operations"][0]["rules"][0]["draft_key"] += "_copy"
+        duplicate = resolve(draft, Catalog.load(self.service.db))
+        pending = self.service.rules.add_pending(duplicate)
+        self.service.plans.save_candidate(pending, {"orders": [], "cost": 200})
+        status, _, body = self.request("POST", "/approve?details=1", {"proposal_id": pending})
+        self.assertEqual(status, 409)
+        self.assertIn("already active (R1)", json.loads(body)["error"])
+        self.assertEqual([r.rule_id for r in self.service.rules.list_active()], ["R1"])
+        self.assertEqual(self.service.plans.published(), previous)
 
     def test_chat_uses_the_full_search_and_does_not_propose_an_unknown_plan(self):
         draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))

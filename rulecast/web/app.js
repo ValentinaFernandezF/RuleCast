@@ -365,6 +365,9 @@ const chips = $("chips");
 const fileInput = $("file-input");
 const drop = $("drop");
 const chat = $("chat");
+const workspace = $("workspace");
+const expandAgent = $("agent-expand");
+const openAgent = $("agent-open");
 const welcome = $("welcome");
 const dialog = $("plan-dialog");
 const planContent = $("plan-content");
@@ -372,8 +375,48 @@ let attached = [];
 let busy = false;
 let pendingApproval = null;
 let currentPlanRequest = null;
+let savedChatScroll = 0;
+let followLatest = true;
 
-function scrollDown() { messages.scrollTop = messages.scrollHeight; }
+function scrollDown() {
+  followLatest = true;
+  if (!chat.hidden) messages.scrollTop = messages.scrollHeight;
+}
+
+function agentLayout(layout) {
+  if (!chat.hidden) {
+    savedChatScroll = messages.scrollTop;
+    followLatest = messages.scrollHeight - messages.clientHeight - savedChatScroll < 12;
+  }
+  workspace.dataset.agentLayout = layout;
+  const expanded = layout === "expanded";
+  chat.hidden = layout === "closed";
+  openAgent.hidden = !chat.hidden;
+  expandAgent.setAttribute("aria-label", expanded ? "Shrink agent" : "Expand agent");
+  expandAgent.title = expandAgent.getAttribute("aria-label");
+
+  if (!chat.hidden) {
+    if (followLatest) scrollDown();
+    else messages.scrollTop = savedChatScroll;
+    if (layout === "docked" && matchMedia("(max-width: 800px)").matches) {
+      chat.scrollIntoView({ block: "start" });
+    }
+  }
+}
+
+expandAgent.addEventListener("click", () => {
+  agentLayout(workspace.dataset.agentLayout === "expanded" ? "docked" : "expanded");
+});
+
+$("agent-close").addEventListener("click", () => {
+  agentLayout("closed");
+  openAgent.focus({ preventScroll: true });
+});
+
+openAgent.addEventListener("click", () => {
+  agentLayout("docked");
+  expandAgent.focus({ preventScroll: true });
+});
 
 class AgentActivity {
   constructor(title, steps) {

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resolver_helpers import DB, assert_checks_equal, case_turn, catalog, fixture, her_draft  # noqa: E402
 from rulecast.resolver import resolve  # noqa: E402
 from rulecast.store import RuleStore  # noqa: E402
+from rulecast.store.rules import DuplicateRuleError  # noqa: E402
 
 KIT_TABLES = ("Product", "Supplier", "Supplier_Product", "Warehouse", "Retailer", "Stock", "Purchase_Order",
               "Forecast", "Settings")
@@ -69,6 +70,18 @@ class MultiTurnCasesTest(StoreTestCase):
 
 
 class RuleStoreTest(StoreTestCase):
+    def test_cannot_activate_two_identical_rules_in_one_proposal(self):
+        draft = her_draft("ex-02 closure")
+        requested = draft["operations"][0]["rules"]
+        requested.append({**requested[0], "draft_key": "second_copy"})
+        resolution = resolve(draft, catalog())
+        self.assertTrue(resolution.ok, resolution.problems)
+        pending = self.store.add_pending(resolution)
+        with self.assertRaisesRegex(DuplicateRuleError, "same rule twice"):
+            self.store.approve()
+        self.assertEqual(self.store.pending_id(), pending)
+        self.assertEqual(self.store.list_active(), [])
+
     def test_pending_is_not_active_until_approved(self):
         self.store.add_pending(resolve(her_draft("ex-01 safety stock"), catalog()), "drinks")
         self.assertEqual(self.store.list_active(), [])

@@ -123,6 +123,7 @@ class LegacyMigrationTests(unittest.TestCase):
             db = Path(directory) / "db.sqlite"
             shutil.copyfile(DB, db)
             draft = her_draft("ex-02 closure")["operations"][0]["rules"][0]
+            pending_draft = her_draft("ex-01 safety stock")["operations"][0]["rules"][0]
             with closing(sqlite3.connect(db)) as connection, connection:
                 original_products = connection.execute("SELECT * FROM Product ORDER BY Id").fetchall()
                 connection.execute("CREATE TABLE rulecast_change_set (id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -134,11 +135,13 @@ class LegacyMigrationTests(unittest.TestCase):
                                    "summary TEXT NOT NULL, replaces TEXT NOT NULL, replaced_by TEXT)")
                 connection.execute("INSERT INTO rulecast_change_set VALUES (1, 'approved', '', '[]', '[]')")
                 connection.execute("INSERT INTO rulecast_change_set VALUES (2, 'pending', '', '[]', '[]')")
-                for rule_id, change_set, status in (("R1", 1, "active"), (None, 2, "pending")):
+                for rule_id, change_set, status, rule in (
+                    ("R1", 1, "active", draft), (None, 2, "pending", pending_draft)
+                ):
                     connection.execute("INSERT INTO rulecast_rule "
                                        "(rule_id, change_set, status, planner_text, files, draft_rule, summary, replaces) "
                                        "VALUES (?, ?, ?, '', '[]', ?, 'Legacy rule', '[]')",
-                                       (rule_id, change_set, status, json.dumps(draft)))
+                                       (rule_id, change_set, status, json.dumps(rule)))
             store = RuleStore(str(db))
             legacy = store.list_active()[0]
             self.assertEqual(legacy.rule_id, "R1")

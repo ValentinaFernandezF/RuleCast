@@ -19,6 +19,7 @@ from rulecast.resolver import Catalog
 from rulecast.resolver.models import rule_intent
 from rulecast.solving import basic_plan, explain, plan_changes, summary
 from rulecast.store import ConversationStore, PlanStore, RuleStore
+from rulecast.store.rules import DuplicateRuleError
 
 DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).resolve().parents[1] / "challenge" / "data" / "db.sqlite"))
 PORT = int(os.environ.get("PORT", "8000"))
@@ -177,7 +178,11 @@ class Service:
             # Browser approval publishes the verified candidate without waiting for a baseline solve.
             previous = (self.plans.published() or self.basic) if details else self.plan()
             summaries = {r.rule_id: r.summary for r in self.rules.list_active()}
-            change = self.rules.approve()
+            try:
+                change = self.rules.approve()
+            except DuplicateRuleError as error:
+                span.update(output={"published": False, "reason": "duplicate rule"})
+                raise ProposalUnavailable(str(error)) from error
             added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
             removed = [f"{i} ({summaries.get(i, '')})" for i in change.removed]
             candidate["explanation"] = explain(candidate, previous, added, removed)

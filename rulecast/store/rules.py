@@ -7,7 +7,7 @@ import sqlite3
 from hashlib import sha256
 from uuid import uuid4
 
-from rulecast.resolver.models import ResolvedRule
+from rulecast.resolver.models import ResolvedRule, rule_intent
 from rulecast.resolver.serialization import dump_resolved_rule, load_resolved_rule
 
 TABLES = ("rulecast_rule", "rulecast_change_set")
@@ -43,6 +43,10 @@ class StoredRule:
 class ApprovedChange:
     added: tuple[str, ...]
     removed: tuple[str, ...]
+
+
+class DuplicateRuleError(ValueError):
+    """A proposal would activate a rule that is already in effect."""
 
 
 class RuleStore:
@@ -101,24 +105,38 @@ class RuleStore:
     def approve(self) -> ApprovedChange | None:
         """Activate the pending change set in one transaction; None when nothing is pending."""
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             change_set = connection.execute(
                 "SELECT id, removes FROM rulecast_change_set WHERE status = ?", (PENDING,)).fetchone()
             if change_set is None:
                 return None
             removes = json.loads(change_set["removes"])
-            active = {row[0] for row in connection.execute(
-                "SELECT rule_id FROM rulecast_rule WHERE status = ?", (ACTIVE,))}
-            if not set(removes) <= active:
-                raise RuntimeError(f"Rules {sorted(set(removes) - active)} are no longer active.")
+            active = {row["rule_id"]: rule_intent(json.loads(row["draft_rule"])) for row in connection.execute(
+                "SELECT rule_id, draft_rule FROM rulecast_rule WHERE status = ?", (ACTIVE,))}
+            missing = set(removes).difference(active)
+            if missing:
+                raise RuntimeError(f"Rules {sorted(missing)} are no longer active.")
+            additions = connection.execute(
+                "SELECT row, draft_rule FROM rulecast_rule WHERE change_set = ? ORDER BY row",
+                (change_set["id"],)).fetchall()
+            kept = {rule_id: intent for rule_id, intent in active.items() if rule_id not in removes}
+            new_intents = []
+            for addition in additions:
+                intent = rule_intent(json.loads(addition["draft_rule"]))
+                matching_id = next((rule_id for rule_id, existing in kept.items() if existing == intent), None)
+                if matching_id is not None:
+                    raise DuplicateRuleError(f"This rule is already active ({matching_id}). The plan is unchanged.")
+                if intent in new_intents:
+                    raise DuplicateRuleError("This proposal contains the same rule twice. The plan is unchanged.")
+                new_intents.append(intent)
             number = connection.execute(
                 "SELECT COALESCE(MAX(CAST(SUBSTR(rule_id, 2) AS INTEGER)), 0) FROM rulecast_rule").fetchone()[0]
             added = []
-            for (row,) in connection.execute(
-                    "SELECT row FROM rulecast_rule WHERE change_set = ? ORDER BY row", (change_set["id"],)).fetchall():
+            for addition in additions:
                 number += 1
                 added.append(f"R{number}")
                 connection.execute("UPDATE rulecast_rule SET rule_id = ?, status = ?, replaces = ? WHERE row = ?",
-                                   (added[-1], ACTIVE, json.dumps(removes), row))
+                                   (added[-1], ACTIVE, json.dumps(removes), addition["row"]))
             status = REPLACED if added else REMOVED
             for rule_id in removes:
                 connection.execute("UPDATE rulecast_rule SET status = ?, replaced_by = ? WHERE rule_id = ?",
