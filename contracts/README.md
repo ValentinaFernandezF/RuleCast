@@ -1,6 +1,6 @@
 # RuleCast OpenAI draft contract
 
-Share this guide with [openai_rule_draft.schema.json](openai_rule_draft.schema.json) and [the example drafts](examples/openai_rule_drafts.json). This is a proposed version 1.0 contract for the structured interpretation returned by OpenAI. It is derived from [ANALYSIS.md](../ANALYSIS.md) §5 and the [official case interface](../challenge/INTERFACE.md). It is awaiting team agreement and integration into the briefing builder, OpenAI adapter, and Resolver.
+Share this guide with [openai_rule_draft.schema.json](openai_rule_draft.schema.json) and [the example drafts](examples/openai_rule_drafts.json). This is the version 1.0 draft contract for the structured interpretation returned by OpenAI. It is derived from [ANALYSIS.md](../ANALYSIS.md) §5 and the [official case interface](../challenge/INTERFACE.md). The phase 3 briefing builder loads this schema unchanged. The phase 4 interpreter parses and validates the model response against it before the caller passes the draft to the Resolver for business checks. Current live smoke-test coverage is recorded in the root README.
 
 ## What goes into the model
 

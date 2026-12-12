@@ -16,7 +16,7 @@ For email threads distinguish current messages from quoted history. Preserve exp
 
 For documents extract the decisions the planner asked to apply. Keep undecided ideas, examples, unrelated clauses, and superseded discussion outside proposed operations. For an instruction to apply approved CSV rows, preserve the approved row values and exclude draft or cancelled rows. A document's approval status never activates a RuleCast policy.
 
-For schedules, a zero order-line quantity bound applies to prohibited weeks. A calendar permitting every other week can use recurrence with other_weeks for the prohibited weeks. Stock-triggered exceptions use the indicated reference week and preserve strict comparisons.
+For schedules and closures, express a prohibition using measure order_line_quantity, aggregation mode per_line, basis order_week, and bound operator <= with amount value 0 and unit units. Purchase quantities are nonnegative, so this expresses the prohibition exactly and matches the Resolver's canonical line-cap family. Use start_policy planning_start for an order-placement restriction with its explicit selected weeks. A calendar permitting every other week can use recurrence with other_weeks for the prohibited weeks. Stock-triggered exceptions use the indicated reference week and preserve strict comparisons.
 
 Keep original measurement units, including weeks_of_stock when the document uses weeks of demand. Avoid calculating stock thresholds from missing forecasts. The engine converts quantities and builds constraints. purchase_spend means new purchase quantities times the applicable price, excluding fixed order fees and existing open orders.
 
