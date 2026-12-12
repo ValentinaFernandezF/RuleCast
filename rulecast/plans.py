@@ -86,18 +86,14 @@ def _feasible(candidate, rules) -> str:
 
 
 def _conflict(candidate) -> tuple[Problem, ...]:
-    """No plan was found: is it proven infeasible, and with which active rules?"""
-    status = _feasible(candidate, candidate.rules)
-    if status != "INFEASIBLE":
-        return (Problem("no_plan", DECLINE, f"I could not calculate a plan with this rule in time (solver status "
-                                            f"{status}). It is not proven impossible."),)
+    """Describe a combination that CP-SAT has already proved infeasible."""
     new = [r for r in candidate.rules if r.origin == "proposed"]
     active = [r for r in candidate.rules if r.origin == "active"]
     names = "; ".join(r.summary for r in new)
     if not active or _feasible(candidate, new) == "INFEASIBLE":
         return (Problem("impossible_rule", DECLINE, f"No plan can satisfy this rule: {names}"),)
     started, involved = perf_counter(), []
-    for rule in active:  # each active rule that cannot hold together with the new rules on its own
+    for rule in active:
         if perf_counter() - started > CONFLICT_BUDGET_SECONDS:
             break
         if _feasible(candidate, [*new, rule]) == "INFEASIBLE":
@@ -116,9 +112,14 @@ def solve_candidate(candidate, database_path) -> tuple[tuple[Problem, ...], dict
         model = build_candidate_model(candidate)
     except RuleCompilationError as error:
         return (Problem("unsupported_rule", DECLINE, f"I cannot apply this kind of rule yet: {error}"),), None
-    result = planner.solve(model)
-    if result is None:
+    result = planner.solve_with_status(model)
+    if result["status"] == "INFEASIBLE":
         return _conflict(candidate), None
+    if result["status"] == "MODEL_INVALID":
+        return (Problem("invalid_plan_model", DECLINE, "The planning model is invalid, so no plan was proposed."),), None
+    if "orders" not in result:
+        return (Problem("no_plan", DECLINE, "I did not find a verified plan within the available time. "
+                        "The rule may still be feasible."),), None
     verified = verify(database_path, candidate, result["orders"])
     broken = {name: rule for name, rule in verified["rules"].items() if not rule["obeyed"]}
     if verified["basic_violations"] or broken:
@@ -130,10 +131,34 @@ def solve_candidate(candidate, database_path) -> tuple[tuple[Problem, ...], dict
     return (), _plan(result, candidate.prepared_data, verified)
 
 
-def explain(new: dict, old: dict, added: list[str], removed: list[str]) -> str:
+def plan_changes(new: dict, old: dict) -> dict:
+    """Compare quantities for the same supplier, product, warehouse and order week."""
+    fields = ("SupplierId", "ProductId", "WarehouseId", "OrderWeek")
+
+    def quantities(plan):
+        result = {}
+        for order in plan["orders"]:
+            key = tuple(order[field] for field in fields)
+            result[key] = result.get(key, 0) + order["Quantity"]
+        return result
+
+    before, after = quantities(old), quantities(new)
+    lines = [{**dict(zip(fields, key)), "before": before.get(key, 0), "after": after.get(key, 0)}
+             for key in sorted(before.keys() | after.keys(), key=lambda key: (key[3], *key[:3]))
+             if before.get(key, 0) != after.get(key, 0)]
+    return {"cost_delta": round(new["cost"] - old["cost"], 2), "orders": lines}
+
+
+def explain(new: dict, old: dict | None, added: list[str], removed: list[str]) -> str:
     """What changed and which rule caused it."""
-    lines = [f"Activated: {'; '.join(added)}." if added else "", f"Removed: {', '.join(removed)}." if removed else ""]
-    difference = new["cost"] - old["cost"]
-    lines.append(f"The plan now has {len(new['orders'])} order lines (before: {len(old['orders'])}) and costs "
-                 f"{new['cost']:,.2f} euros ({'+' if difference >= 0 else '-'}{abs(difference):,.2f} euros).")
-    return " ".join(line for line in lines if line)
+    lines = [f"Activated: {'; '.join(rule.rstrip('.') for rule in added)}." if added else "",
+             f"Removed: {', '.join(removed)}." if removed else ""]
+    if old is None:
+        lines.append(f"{len(new['orders'])} order lines. Plan cost: €{new['cost']:,.2f}.")
+        return "\n".join(line for line in lines if line)
+    difference = round(new["cost"] - old["cost"], 2)
+    cost_change = (f"up €{difference:,.2f}" if difference > 0 else
+                   f"down €{abs(difference):,.2f}" if difference < 0 else "unchanged")
+    lines.append(f"Order lines: {len(old['orders'])} → {len(new['orders'])}. "
+                 f"Plan cost: €{new['cost']:,.2f} ({cost_change}).")
+    return "\n".join(line for line in lines if line)

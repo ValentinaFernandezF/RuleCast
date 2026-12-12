@@ -9,10 +9,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
 import traceback
+from urllib.parse import parse_qs, urlsplit
 
 from rulecast.agent.configuration import load_local_environment
 from rulecast.message import handle_message
-from rulecast.plans import basic_plan, explain
+from rulecast.plans import basic_plan, explain, plan_changes
+from rulecast.resolver.models import rule_intent
 from rulecast.store import ConversationStore, PlanStore, RuleStore
 
 DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).resolve().parents[1] / "challenge" / "data" / "db.sqlite"))
@@ -20,7 +22,7 @@ PORT = int(os.environ.get("PORT", "8000"))
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_BODY_BYTES = 50 * 1024 * 1024
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-                 ".js": "text/javascript; charset=utf-8"}
+                 ".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2"}
 LOCK = threading.Lock()  # one call at a time: the stores and the candidate plan belong to one conversation
 
 
@@ -47,16 +49,23 @@ def dashboard_data(database_path: str) -> dict:
                 "WHERE f.Week BETWEEN 1 AND ? GROUP BY 1, 2, 3", (len(weeks),)):
             products[row["ProductId"]]["forecast"][row["WarehouseId"]][row["Week"] - 1] = row["Quantity"]
         for row in connection.execute(
-                "SELECT sp.ProductId, s.Name, s.Country, sp.Price, sp.LeadTimeWeeks, sp.MinOrderQuantity "
+                "SELECT sp.ProductId, sp.SupplierId, s.Name, s.Country, sp.Price, sp.LeadTimeWeeks, sp.MinOrderQuantity "
                 "FROM Supplier_Product sp JOIN Supplier s ON s.Id = sp.SupplierId ORDER BY sp.SupplierId"):
             products[row["ProductId"]]["lanes"].append({
-                "supplier": row["Name"], "country": row["Country"], "price": row["Price"],
+                "supplier_id": row["SupplierId"], "supplier": row["Name"], "country": row["Country"], "price": row["Price"],
                 "lead_time_weeks": row["LeadTimeWeeks"], "min_order_quantity": row["MinOrderQuantity"]})
     return {"weeks": weeks, "warehouses": warehouses, "products": list(products.values())}
 
 
-def _public(plan: dict) -> dict:
-    return {"orders": plan["orders"], "explanation": plan.get("explanation", "")}
+def _public(plan: dict, *, details: bool = False) -> dict:
+    result = {"orders": plan["orders"], "explanation": plan.get("explanation", "")}
+    if details:
+        result.update(cost=plan.get("cost"), changes=plan.get("changes"))
+    return result
+
+
+class ProposalUnavailable(ValueError):
+    """A browser tried to approve a proposal that is no longer available."""
 
 
 def _tracing():
@@ -78,6 +87,7 @@ class Service:
         self.db = str(database_path)
         self.rules, self.conversation, self.plans = RuleStore(self.db), ConversationStore(self.db), PlanStore(self.db)
         self.basic = None  # Computed on first use; serving the dashboard does not require a plan.
+        self.basic_lock = threading.Lock()
         self.client, self.step = _tracing()
 
     def plan(self) -> dict:
@@ -85,8 +95,13 @@ class Service:
         if published is not None:
             return published
         if self.basic is None:
-            self.basic = basic_plan(self.db)
-        return self.basic
+            with self.basic_lock:
+                published = self.plans.published()
+                if published is not None:
+                    return published
+                if self.basic is None:
+                    self.basic = basic_plan(self.db)
+        return self.plans.published() or self.basic
 
     def reset(self) -> dict:
         """Rules, answers, candidate and published plan go; the kit tables are never written, so the data stays."""
@@ -95,37 +110,69 @@ class Service:
         self.plans.reset()
         return {"status": "ok"}
 
-    def message(self, body: dict) -> dict:
+    def message(self, body: dict, *, details: bool = False) -> dict:
         step = self.step or (lambda name, data: nullcontext(_Quiet()))
         files = body.get("files")
         names = [f.get("name") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
         with step("message", {"text": body.get("text"), "files": names}):
-            result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True)
+            result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True,
+                                    interactive=details)
         if result.reply["type"] == "proposal":
             self.plans.save_candidate(result.change_set, result.plan)
+            if details:
+                additions = [r.summary for r in result.resolution.adds]
+                removals = [f"Remove {r.rule_id}: {r.summary}" for r in result.resolution.removes]
+                return {**result.reply, "proposal_id": result.change_set, "summary": additions + removals,
+                        "order_count": len(result.plan["orders"]), "cost": result.plan["cost"]}
+        if details and result.resolution is not None:
+            duplicate = next((p for p in result.resolution.problems if p.code == "already_active"), None)
+            if duplicate is not None:
+                return {**result.reply, "code": duplicate.code, "text": duplicate.message}
         return result.reply
 
-    def approve(self) -> dict:
+    def approve(self, *, details: bool = False, proposal_id: int | None = None) -> dict:
         pending = self.rules.pending_id()
+        if proposal_id is not None and pending != proposal_id:
+            raise ProposalUnavailable("This proposal is no longer pending. Use the latest proposal.")
         if pending is None:
-            return {**_public(self.plan()), "explanation": "Nothing was waiting for approval; the plan is unchanged."}
-        candidate, previous = self.plans.candidate(pending), self.plan()
+            return {**_public(self.plan(), details=details),
+                    "explanation": "Nothing was waiting for approval; the plan is unchanged."}
+        candidate = self.plans.candidate(pending)
         if candidate is None:
-            return {**_public(previous), "explanation": "No plan is ready for this proposal. Send the request again."}
+            if proposal_id is not None:
+                raise ProposalUnavailable("No plan is ready for this proposal. Send the request again.")
+            return {**_public(self.plan(), details=details),
+                    "explanation": "No plan is ready for this proposal. Send the request again."}
+        # The browser can publish an already verified plan without starting a baseline
+        # solve just to supply a comparison. The challenge API retains its baseline diff.
+        previous = (self.plans.published() or self.basic) if details else self.plan()
         summaries = {r.rule_id: r.summary for r in self.rules.list_active()}
         change = self.rules.approve()
         added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
         candidate["explanation"] = explain(candidate, previous, added,
                                            [f"{i} ({summaries.get(i, '')})" for i in change.removed])
+        if previous is not None:
+            candidate["changes"] = plan_changes(candidate, previous)
         self.plans.publish(candidate)
-        return _public(candidate)
+        return _public(candidate, details=details)
 
-    def active_rules(self) -> dict:
+    def active_rules(self, *, details: bool = False) -> dict:
+        active = self.rules.list_active()
+        if details:
+            groups = []
+            for rule in active:
+                intent = rule_intent(rule.draft_rule)
+                existing = next((entry for key, entry in groups if key == intent), None)
+                if existing is None:
+                    groups.append((intent, {"rule_id": rule.rule_id, "rule_ids": [rule.rule_id], "summary": rule.summary}))
+                else:
+                    existing["rule_ids"].append(rule.rule_id)
+            return {"rules": [entry for _, entry in groups]}
         return {"rules": [{"rule_id": r.rule_id, "summary": r.summary, "family": getattr(r.resolved_rule, "family", None),
                            "applied_defaults": list(getattr(r.resolved_rule, "applied_defaults", ())),
                            "check_types": sorted({c["type"] for c in getattr(r.resolved_rule, "checks", ())}),
                            "planner_text": r.planner_text, "draft_rule": r.draft_rule}
-                          for r in self.rules.list_active()]}
+                          for r in active]}
 
 
 class _Quiet:
@@ -138,27 +185,29 @@ SERVICE: Service | None = None
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, body: dict, status: int = 200) -> None:
-        payload = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self.send_payload(json.dumps(body).encode(), "application/json", status)
+
+    def send_payload(self, payload: bytes, content_type: str, status: int = 200) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # A client can leave while a plan is being calculated.
+            self.close_connection = True
 
     def static(self, name: str) -> None:
         path = (WEB_DIR / name).resolve()
         if path.parent != WEB_DIR or path.suffix not in CONTENT_TYPES or not path.is_file():
             self.reply({"error": "unknown path"}, 404)
             return
-        data = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", CONTENT_TYPES[path.suffix])
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self.send_payload(path.read_bytes(), CONTENT_TYPES[path.suffix])
 
     def do_GET(self) -> None:
-        path = self.path.split("?")[0]
+        target = urlsplit(self.path)
+        path = target.path
         if path == "/health":
             return self.reply({"status": "ok"})
         if path in ("/", "/index.html"):
@@ -167,11 +216,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.static(path[len("/web/"):])
         if path == "/data":
             return self.run(lambda: dashboard_data(SERVICE.db), lock=False)
-        routes = {"/plan": lambda: _public(SERVICE.plan()), "/rules": SERVICE.active_rules}
+        details = parse_qs(target.query).get("details") == ["1"]
+        if path == "/plan":
+            return self.run(lambda: _public(SERVICE.plan(), details=details), lock=False)
+        routes = {"/rules": lambda: SERVICE.active_rules(details=details)}
         self.run(routes.get(path))
 
     def do_POST(self) -> None:
-        path = self.path.split("?")[0]
+        target = urlsplit(self.path)
+        path = target.path
         if path not in ("/message", "/approve", "/reset"):
             return self.reply({"error": "unknown path"}, 404)
         try:
@@ -188,7 +241,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "body is not JSON"}, 400)
         if not isinstance(body, dict):
             return self.reply({"error": "body must be a JSON object"}, 400)
-        routes = {"/reset": SERVICE.reset, "/message": lambda: SERVICE.message(body), "/approve": SERVICE.approve}
+        details = parse_qs(target.query).get("details") == ["1"]
+        proposal_id = body.get("proposal_id")
+        if path == "/approve" and "proposal_id" in body and (type(proposal_id) is not int or proposal_id < 1):
+            return self.reply({"error": "Invalid proposal ID."}, 400)
+        routes = {"/reset": SERVICE.reset, "/message": lambda: SERVICE.message(body, details=details),
+                  "/approve": lambda: SERVICE.approve(details=details, proposal_id=proposal_id)}
         self.run(routes.get(path), message=path == "/message")
 
     def run(self, route, message: bool = False, *, lock: bool = True) -> None:
@@ -196,13 +254,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "unknown path"}, 404)
         with (LOCK if lock else nullcontext()):
             try:
-                return self.reply(route())
+                body, status = route(), 200
+            except ProposalUnavailable as error:
+                body, status = {"error": str(error)}, 409
             except Exception as error:
                 traceback.print_exc()
                 if message:
-                    return self.reply({"type": "question", "text": f"Something went wrong ({type(error).__name__}: "
-                                                                   f"{error}). Please send it again."})
-                return self.reply({"error": f"{type(error).__name__}: {error}"}, 500)
+                    body, status = {"type": "question", "text": f"Something went wrong ({type(error).__name__}: "
+                                                               f"{error}). Please send it again."}, 200
+                else:
+                    body, status = {"error": f"{type(error).__name__}: {error}"}, 500
+        self.reply(body, status)
 
     def log_message(self, format: str, *arguments) -> None:
         print(f"{self.command} {self.path}", flush=True)

@@ -216,12 +216,13 @@ def build_model(data: Data) -> Model:
 
 
 def solve(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: float | None = None) -> dict | None:
-    """Solve the model. The same model always gives the same plan.
+    """Return a plan if CP-SAT found a solution."""
+    result = solve_with_status(model, deterministic_time, wall_time_limit=wall_time_limit)
+    return result if "orders" in result else None
 
-    The settings below make the result reproducible: a fixed number of workers,
-    a fixed seed, and a limit in deterministic time and not in seconds. A higher
-    limit gives a cheaper plan and takes longer.
-    """
+
+def solve_with_status(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: float | None = None) -> dict:
+    """Optimize with fixed search settings and retain the status even without a solution."""
     model.cp_model.minimize(sum(model.cost_terms))
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 8
@@ -231,18 +232,18 @@ def solve(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: fl
     if wall_time_limit is not None:
         solver.parameters.max_time_in_seconds = wall_time_limit
     status = solver.solve(model.cp_model)
+    result = {"status": solver.status_name(status), "seconds": round(solver.wall_time, 1)}
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return None
+        return result
     orders = [
         {"SupplierId": key[0], "ProductId": key[1], "WarehouseId": key[2], "OrderWeek": key[3], "Quantity": solver.value(variable)}
         for key, variable in sorted(model.quantity.items())
         if solver.value(variable) > 0
     ]
     return {
-        "status": solver.status_name(status),
+        **result,
         "cost": solver.objective_value / MONEY_SCALE,
         "lower_bound": solver.best_objective_bound / MONEY_SCALE,
-        "seconds": round(solver.wall_time, 1),
         "orders": orders,
     }
 

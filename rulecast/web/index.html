@@ -3,28 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>RuleCast – Planning</title>
   <link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo">R</span>
-      <div>
-        <h1>RuleCast</h1>
-        <p>Purchase planning · weeks 1–13, 2027</p>
-      </div>
+      <span class="logo" aria-hidden="true">R</span>
+      <h1>RuleCast</h1>
     </div>
+    <p id="planning-period" class="planning-period">Weeks 1–13, 2027</p>
+    <button id="show-rules" class="rules-trigger" type="button" aria-haspopup="dialog">
+      Active rules<span id="rule-count" class="rule-count" hidden></span>
+    </button>
   </header>
 
   <div class="app">
   <main class="dashboard">
     <div class="filters">
-      <label for="product">Product</label>
-      <select id="product"></select>
+      <h2 class="workspace-title">Purchase planning</h2>
+      <div class="product-filter">
+        <label for="product">Product</label>
+        <div class="select-wrap"><select id="product" disabled><option>Loading products…</option></select></div>
+      </div>
     </div>
 
-    <section class="tiles" id="tiles" aria-label="Key numbers"></section>
+    <section class="tiles" id="tiles" aria-label="Key numbers" aria-busy="true">
+      <p class="muted" role="status">Loading planning data…</p>
+    </section>
 
     <section class="grid">
       <article class="card">
@@ -42,52 +49,74 @@
       <article class="card">
         <div class="card-head"><h2>Suppliers for this product</h2></div>
         <div id="lanes"></div>
-        <div class="card-head spaced"><h2>Active rules</h2></div>
-        <div id="rules"></div>
       </article>
     </section>
 
     <article class="card">
       <div class="card-head">
-        <h2 id="products-title">Top 7 products by forecast</h2>
-        <span class="muted">Click a row to see its forecast · <button id="toggle-all" class="link" type="button">Show all</button></span>
+        <h2 id="products-title">Products by forecast</h2>
+        <button id="toggle-all" class="link" type="button" disabled>Show all</button>
       </div>
       <div class="scroll"><table id="products" class="data"></table></div>
     </article>
   </main>
 
-  <!-- Chat, always open on the right -->
-  <section id="chat" class="chat-pop" aria-label="Chat with RuleCast">
+  <section id="chat" class="chat-pop" aria-label="AI Planning Agent">
     <header class="chat-head">
       <div class="chat-title">
         <span class="chat-avatar" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z"/></svg>
+          <!-- Lucide workflow icon, ISC; see LUCIDE-LICENSE.txt. -->
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
         </span>
         <div>
-          <strong>RuleCast assistant</strong>
-          <span><i class="online"></i>Tell me a rule or attach a file</span>
+          <strong>AI Planning Agent</strong>
+          <span>Spherecast Intelligence</span>
         </div>
       </div>
-      <button id="reset" class="icon-btn" type="button" title="New conversation">↺</button>
+      <button id="reset" class="chat-icon" type="button" aria-label="Reset planning session" title="Reset planning session">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 3 6.7M3 12V5m0 7h7"/></svg>
+      </button>
     </header>
-    <div id="messages" class="messages" aria-live="polite">
-      <div class="msg agent"><div class="bubble">Hi! 👋 Tell me your rule, or attach a file if you prefer (PDF, email, CSV or text).
-I'll show you what I understood, and nothing changes until you approve.</div></div>
+    <div id="messages" class="messages" role="log" aria-label="Planning conversation">
+      <div id="welcome" class="chat-welcome">
+        <h2>What should change in the plan?</h2>
+        <p>Describe a rule or attach a policy. The agent will summarize the change and ask you to approve the plan.</p>
+        <button id="example-rule" class="example-rule" type="button">Keep 30 days of safety stock for all drinks.</button>
+      </div>
     </div>
     <form id="composer" class="composer">
       <div id="chips" class="chips"></div>
-      <div class="row">
-        <label class="attach" title="Attach files">
-          <input id="file-input" type="file" multiple accept=".pdf,.eml,.csv,.txt" hidden>
+      <div class="compose-row">
+        <button id="attach" class="attach" type="button" aria-label="Attach a file" title="Attach PDF, email, CSV or text">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"/></svg>
-        </label>
-        <textarea id="text" rows="1" placeholder="e.g. Keep 30 days of safety stock for all drinks."></textarea>
-        <button id="send" class="primary" type="submit" aria-label="Send">➤</button>
+        </button>
+        <input id="file-input" type="file" multiple accept=".pdf,.eml,.csv,.txt" hidden>
+        <textarea id="text" rows="1" placeholder="Ask anything about your planning data..." aria-label="Message to the AI Planning Agent"></textarea>
+        <button id="send" class="chat-send" type="submit">Send</button>
       </div>
+      <button id="current-plan" class="current-plan" type="button">View current plan</button>
     </form>
-    <div id="drop" class="drop" hidden>Drop files to attach</div>
+    <div id="drop" class="drop" hidden>Drop files to attach them</div>
+    <dialog id="plan-dialog" class="plan-dialog" aria-labelledby="plan-title">
+      <div class="plan-dialog-head">
+        <div>
+          <p id="plan-status" class="plan-status"></p>
+          <h2 id="plan-title">Purchase plan</h2>
+        </div>
+        <form method="dialog"><button class="chat-icon" aria-label="Close plan" title="Close plan">×</button></form>
+      </div>
+      <div id="plan-content" class="plan-content"></div>
+    </dialog>
   </section>
   </div>
+
+  <dialog id="rules-dialog" class="plan-dialog rules-dialog" aria-labelledby="rules-title">
+    <div class="plan-dialog-head">
+      <h2 id="rules-title">Active rules</h2>
+      <form method="dialog"><button class="chat-icon" aria-label="Close active rules" title="Close active rules">×</button></form>
+    </div>
+    <div id="rules" class="plan-content" aria-live="polite"><p class="muted">Loading active rules…</p></div>
+  </dialog>
 
   <script src="/web/app.js"></script>
 </body>

@@ -9,7 +9,7 @@ from rulecast.agent.intake import InputIssue
 from rulecast.agent.interpreter import interpret
 from rulecast.planning import CandidatePreparation, calculate_candidate, prepare_resolved_rules, select_rule_set
 from rulecast.resolver import Catalog, Resolution, check_resolution, resolve
-from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION
+from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION, Problem, rule_intent
 from rulecast.store import ConversationStore, RuleStore
 
 PROPOSAL = "proposal"
@@ -115,6 +115,25 @@ def solver_conflicts(candidate: CandidatePreparation, database_path, solve: bool
     return solve_candidate(candidate, database_path)
 
 
+def _without_duplicate_additions(resolution: Resolution, active) -> Resolution:
+    removed = {r.rule_id for r in resolution.removes}
+    intents = [(rule_intent(r.draft_rule), r.rule_id) for r in active if r.rule_id not in removed]
+    unique, matching_ids = [], []
+    for rule in resolution.adds:
+        intent = rule_intent(rule.draft_rule)
+        matches = [rule_id for value, rule_id in intents if value == intent]
+        if matches:
+            matching_ids.extend(rule_id for rule_id in matches if rule_id is not None)
+            continue
+        intents.append((intent, None))
+        unique.append(rule)
+    if matching_ids and not unique and not resolution.removes:
+        names = ", ".join(sorted(set(matching_ids)))
+        return replace(resolution, adds=(), problems=(Problem(
+            "already_active", DECLINE, f"This rule is already active ({names}). The plan is unchanged."),))
+    return replace(resolution, adds=tuple(unique))
+
+
 # The whole message.
 
 def _evidence(read) -> list[dict]:
@@ -145,7 +164,7 @@ def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=No
 
 
 def handle_message(body, *, database_path, catalog=None, model=None, client=None, step=None,
-                   solve: bool = False) -> MessageResult:
+                   solve: bool = False, interactive: bool = False) -> MessageResult:
     """Run one planner message; never approves or activates anything. solve=True (the server): a proposal
     is only made with a solved, verified candidate plan (MessageResult.plan)."""
     step = step or (lambda name, data: nullcontext(_Quiet()))
@@ -165,7 +184,8 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
             span.update(output=reply, level="ERROR")
             return MessageResult(reply, issue=error)
         span.update(output={"source_ids": sorted(briefing.payload["sources"])})
-    interpretation = interpret(briefing, model=model, client=client)
+    model_limits = {"timeout_seconds": 25, "max_retries": 0} if interactive else {}
+    interpretation = interpret(briefing, model=model, client=client, **model_limits)
     if not interpretation.ok:
         issue = interpretation.issue
         reply = _ask_again(conversation, snapshot, prepared.text, read, "interpret this message", issue.message,
@@ -180,6 +200,8 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
             catalog = Catalog.from_snapshot(scenario["catalog"])
             active = scenario["active_rules"]
             resolution = resolve(draft, catalog, active, set(briefing.payload["sources"]))
+            if resolution.ok:
+                resolution = _without_duplicate_additions(resolution, active)
             if resolution.ok:
                 candidate = calculate_candidate(scenario, active, resolution)
                 resolution = replace(resolution, problems=candidate.problems)

@@ -28,6 +28,11 @@ REPLY_TYPES = {
 }
 
 
+def rule_intent(draft: dict) -> dict:
+    """Keep the original business meaning while dropping per-message bookkeeping."""
+    return {key: value for key, value in draft.items() if key not in ("draft_key", "source_refs")}
+
+
 @dataclass(frozen=True)
 class Problem:
     code: str

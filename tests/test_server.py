@@ -1,6 +1,6 @@
 """Exercise the merged dashboard and planning routes on one HTTP server."""
 
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 import json
 from pathlib import Path
 import shutil
@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from resolver_helpers import DB, her_draft
 from rulecast import server
@@ -25,6 +25,7 @@ class ServerTests(unittest.TestCase):
         self.basic_plan = self.enterContext(patch.object(server, "basic_plan", return_value=basic))
         with patch.object(server, "_tracing", return_value=(None, None)):
             self.service = server.Service(database)
+        self.service.reset()
         self.enterContext(patch.object(server, "SERVICE", self.service))
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.addCleanup(http.server_close)
@@ -75,6 +76,9 @@ class ServerTests(unittest.TestCase):
         approved = self.request_json("POST", "/approve")
         self.assertEqual(approved["orders"], [order])
         self.assertEqual(self.request_json("GET", "/plan"), approved)
+        comparison = self.request_json("GET", "/plan?details=1")["changes"]
+        self.assertEqual(comparison["cost_delta"], 20)
+        self.assertEqual([(line["before"], line["after"]) for line in comparison["orders"]], [(0, 300)])
         self.assertEqual(self.request_json("GET", "/rules")["rules"][0]["rule_id"], "R1")
         self.assertEqual(self.request_json("POST", "/reset"), {"status": "ok"})
         self.assertEqual(self.request_json("GET", "/plan"), before)
@@ -108,12 +112,35 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(started.wait(2))
             self.assertEqual(self.request("GET", "/")[0], 200)
             self.assertEqual(self.request_json("GET", "/data")["weeks"][0]["week"], 1)
+            self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
             self.assertFalse(finish.is_set())
         finally:
             finish.set()
             worker.join(timeout=6)
         self.assertEqual(statuses, [200])
         self.request_json("GET", "/plan")
+        self.basic_plan.assert_called_once_with(self.service.db)
+
+    def test_disconnect_sending_plan_does_not_retry_or_discard_the_plan(self):
+        end_headers = server.Handler.end_headers
+        disconnected = Mock(side_effect=ConnectionAbortedError(10053, "Connection closed by client"))
+
+        def drop_client(handler):
+            end_headers(handler)
+            handler.wfile.write = disconnected
+
+        with (
+            patch.object(server.Handler, "end_headers", autospec=True, side_effect=drop_client) as headers,
+            patch.object(server.traceback, "print_exc") as traceback,
+        ):
+            with self.assertRaises(IncompleteRead):
+                self.request("GET", "/plan?details=1")
+            headers.assert_called_once()
+            disconnected.assert_called_once()
+            traceback.assert_not_called()
+
+        self.assertEqual(self.request_json("GET", "/plan?details=1")["cost"], 100)
+        self.assertEqual(self.request_json("GET", "/health"), {"status": "ok"})
         self.basic_plan.assert_called_once_with(self.service.db)
 
     def test_approval_without_matching_candidate_does_not_activate_the_rule(self):
@@ -123,3 +150,66 @@ class ServerTests(unittest.TestCase):
         response = self.request_json("POST", "/approve")
         self.assertIn("No plan is ready", response["explanation"])
         self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
+
+    def test_chat_proposes_one_plan_and_approval_does_not_wait_for_a_baseline(self):
+        order = {"SupplierId": 1, "ProductId": 1, "WarehouseId": 1, "OrderWeek": 1, "Quantity": 300}
+        draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
+        with patch("rulecast.message.interpret", return_value=draft), patch(
+                "rulecast.plans.solve_candidate", return_value=((), {"orders": [order], "cost": 120})) as solve:
+            reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
+        solve.assert_called_once()
+        self.assertEqual(solve.call_args.kwargs, {})
+        self.assertEqual(reply["order_count"], 1)
+        self.assertEqual(reply["cost"], 120)
+        self.assertNotIn("plan", reply)
+        self.assertIsNone(self.service.plans.published())
+        self.basic_plan.assert_not_called()
+        self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
+
+        proposal_id = reply["proposal_id"]
+        status, _, _ = self.request("POST", "/approve?details=1", {"proposal_id": proposal_id + 1})
+        self.assertEqual(status, 409)
+        self.assertIsNone(self.service.plans.published())
+        self.basic_plan.assert_not_called()
+
+        published = self.request_json("POST", "/approve?details=1", {"proposal_id": proposal_id})
+        self.assertEqual(published["orders"], [order])
+        self.assertIsNone(published["changes"])
+        self.basic_plan.assert_not_called()
+        self.assertEqual(published, self.request_json("GET", "/plan?details=1"))
+        self.assertEqual(set(self.request_json("GET", "/plan")), {"orders", "explanation"})
+
+    def test_identical_active_rules_are_grouped_and_cannot_be_proposed_again(self):
+        draft = her_draft("ex-02 closure")
+        for key in ("first_copy", "second_copy"):
+            draft["operations"][0]["rules"][0]["draft_key"] = key
+            resolution = resolve(draft, Catalog.load(self.service.db))
+            self.service.rules.add_pending(resolution)
+            self.service.rules.approve()
+        self.assertEqual(len(self.request_json("GET", "/rules")["rules"]), 2)
+        groups = self.request_json("GET", "/rules?details=1")["rules"]
+        self.assertEqual([group["rule_ids"] for group in groups], [["R1", "R2"]])
+        with (
+            patch("rulecast.message.interpret", return_value=SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))),
+            patch("rulecast.plans.solve_candidate") as solve,
+        ):
+            reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
+        self.assertEqual(reply["code"], "already_active")
+        self.assertIsNone(self.service.rules.pending_id())
+        solve.assert_not_called()
+
+    def test_chat_uses_the_full_search_and_does_not_propose_an_unknown_plan(self):
+        draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
+        with (
+            patch("rulecast.message.interpret", return_value=draft) as interpret,
+            patch("rulecast.plans.planner.solve_with_status", return_value={"status": "UNKNOWN"}) as solve,
+            patch("rulecast.plans._conflict") as conflict,
+        ):
+            reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
+        self.assertIn("may still be feasible", reply["text"])
+        self.assertIsNone(self.service.rules.pending_id())
+        solve.assert_called_once()
+        self.assertEqual(len(solve.call_args.args), 1)
+        self.assertEqual(solve.call_args.kwargs, {})
+        self.assertEqual(interpret.call_args.kwargs["max_retries"], 0)
+        conflict.assert_not_called()
