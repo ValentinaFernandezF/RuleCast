@@ -77,11 +77,16 @@ class Service:
     def __init__(self, database_path: Path):
         self.db = str(database_path)
         self.rules, self.conversation, self.plans = RuleStore(self.db), ConversationStore(self.db), PlanStore(self.db)
-        self.basic = basic_plan(self.db)  # the plan without rules, computed once
+        self.basic = None  # Computed on first use; serving the dashboard does not require a plan.
         self.client, self.step = _tracing()
 
     def plan(self) -> dict:
-        return self.plans.published() or self.basic
+        published = self.plans.published()
+        if published is not None:
+            return published
+        if self.basic is None:
+            self.basic = basic_plan(self.db)
+        return self.basic
 
     def reset(self) -> dict:
         """Rules, answers, candidate and published plan go; the kit tables are never written, so the data stays."""
@@ -160,8 +165,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.static("index.html")
         if path.startswith("/web/"):
             return self.static(path[len("/web/"):])
-        routes = {"/plan": lambda: _public(SERVICE.plan()), "/rules": SERVICE.active_rules,
-                  "/data": lambda: dashboard_data(SERVICE.db)}
+        if path == "/data":
+            return self.run(lambda: dashboard_data(SERVICE.db), lock=False)
+        routes = {"/plan": lambda: _public(SERVICE.plan()), "/rules": SERVICE.active_rules}
         self.run(routes.get(path))
 
     def do_POST(self) -> None:
@@ -185,10 +191,10 @@ class Handler(BaseHTTPRequestHandler):
         routes = {"/reset": SERVICE.reset, "/message": lambda: SERVICE.message(body), "/approve": SERVICE.approve}
         self.run(routes.get(path), message=path == "/message")
 
-    def run(self, route, message: bool = False) -> None:
+    def run(self, route, message: bool = False, *, lock: bool = True) -> None:
         if route is None:
             return self.reply({"error": "unknown path"}, 404)
-        with LOCK:
+        with (LOCK if lock else nullcontext()):
             try:
                 return self.reply(route())
             except Exception as error:
@@ -206,10 +212,10 @@ def main() -> None:
     global SERVICE
     load_local_environment()  # a local .env, never overriding the environment (the image has no .env)
     port = int(os.environ.get("PORT", PORT))
-    print("Calculating the basic plan ...", flush=True)
     SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)))
-    print(f"RuleCast ready on http://localhost:{port}/", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    with ThreadingHTTPServer(("0.0.0.0", port), Handler) as http:
+        print(f"RuleCast ready on http://localhost:{http.server_port}/", flush=True)
+        http.serve_forever()
 
 
 if __name__ == "__main__":

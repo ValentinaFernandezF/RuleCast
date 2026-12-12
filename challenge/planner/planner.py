@@ -215,7 +215,7 @@ def build_model(data: Data) -> Model:
     return Model(model, quantity, line_ordered, order_placed, start_stock, end_stock, lost_sales, cost_terms)
 
 
-def solve(model: Model, deterministic_time: float = 60.0) -> dict | None:
+def solve(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: float | None = None) -> dict | None:
     """Solve the model. The same model always gives the same plan.
 
     The settings below make the result reproducible: a fixed number of workers,
@@ -228,6 +228,8 @@ def solve(model: Model, deterministic_time: float = 60.0) -> dict | None:
     solver.parameters.random_seed = 1
     solver.parameters.interleave_search = True
     solver.parameters.max_deterministic_time = deterministic_time
+    if wall_time_limit is not None:
+        solver.parameters.max_time_in_seconds = wall_time_limit
     status = solver.solve(model.cp_model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return None

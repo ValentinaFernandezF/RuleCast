@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -22,8 +22,8 @@ class ServerTests(unittest.TestCase):
         database = Path(folder.name) / "scenario.sqlite"
         shutil.copyfile(DB, database)
         basic = {"orders": [], "cost": 100, "explanation": "Basic plan."}
-        with patch.object(server, "basic_plan", return_value=basic), patch.object(
-                server, "_tracing", return_value=(None, None)):
+        self.basic_plan = self.enterContext(patch.object(server, "basic_plan", return_value=basic))
+        with patch.object(server, "_tracing", return_value=(None, None)):
             self.service = server.Service(database)
         self.enterContext(patch.object(server, "SERVICE", self.service))
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -33,6 +33,7 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(http.shutdown)
         self.connection = HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+        self.port = http.server_port
         self.addCleanup(self.connection.close)
 
     def request(self, method, path, body=None):
@@ -46,6 +47,7 @@ class ServerTests(unittest.TestCase):
         return json.loads(response)
 
     def test_dashboard_and_chat_use_the_same_real_service(self):
+        self.basic_plan.assert_not_called()
         status, headers, document = self.request("GET", "/")
         self.assertEqual((status, headers), (200, "text/html; charset=utf-8"))
         self.assertIn(b"/web/style.css", document)
@@ -56,6 +58,7 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(dashboard["products"][0]["lanes"])
         self.assertEqual(self.request_json("GET", "/health"), {"status": "ok"})
         self.assertEqual(self.request("GET", "/web/../server.py")[0], 404)
+        self.basic_plan.assert_not_called()
 
         before = self.request_json("GET", "/plan")
         order = {"SupplierId": 1, "ProductId": 1, "WarehouseId": 1, "OrderWeek": 1, "Quantity": 300}
@@ -76,6 +79,42 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request_json("POST", "/reset"), {"status": "ok"})
         self.assertEqual(self.request_json("GET", "/plan"), before)
         self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
+        self.basic_plan.assert_called_once_with(self.service.db)
+
+    def test_dashboard_responds_while_the_first_plan_is_being_solved(self):
+        started, finish = Event(), Event()
+        statuses = []
+
+        def delayed_plan(_):
+            started.set()
+            if not finish.wait(5):
+                raise TimeoutError("The test did not release the baseline solve.")
+            return {"orders": [], "cost": 100}
+
+        def request_plan():
+            conn = HTTPConnection("127.0.0.1", self.port, timeout=6)
+            try:
+                conn.request("GET", "/plan")
+                response = conn.getresponse()
+                statuses.append(response.status)
+                response.read()
+            finally:
+                conn.close()
+
+        self.basic_plan.side_effect = delayed_plan
+        worker = Thread(target=request_plan, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self.request("GET", "/")[0], 200)
+            self.assertEqual(self.request_json("GET", "/data")["weeks"][0]["week"], 1)
+            self.assertFalse(finish.is_set())
+        finally:
+            finish.set()
+            worker.join(timeout=6)
+        self.assertEqual(statuses, [200])
+        self.request_json("GET", "/plan")
+        self.basic_plan.assert_called_once_with(self.service.db)
 
     def test_approval_without_matching_candidate_does_not_activate_the_rule(self):
         draft = her_draft("ex-02 closure")
