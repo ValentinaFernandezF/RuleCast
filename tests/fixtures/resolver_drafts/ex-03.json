@@ -1,0 +1,60 @@
+{
+ "schema_version": "1.0",
+ "operations": [
+  {
+   "action": "add",
+   "rules": [
+    {
+     "draft_key": "olive_oil",
+     "kind": "constraint",
+     "scope": {
+      "products": {
+       "kind": "match",
+       "field": "name",
+       "values": [
+        "Olive Oil 500 ml"
+       ]
+      },
+      "suppliers": {
+       "kind": "all"
+      },
+      "warehouses": {
+       "kind": "all"
+      }
+     },
+     "time": {
+      "basis": "stock_week",
+      "selection": {
+       "kind": "planning_horizon"
+      },
+      "start_policy": "first_possible_new_arrival"
+     },
+     "measure": "end_stock",
+     "aggregation": {
+      "mode": "per_product_warehouse_week",
+      "group_by": []
+     },
+     "bound": {
+      "operator": ">=",
+      "amount": {
+       "value": 500,
+       "unit": "units"
+      }
+     },
+     "conditions": [],
+     "strength": {
+      "mode": "hard"
+     },
+     "source_refs": [
+      "planner_message"
+     ]
+    }
+   ],
+   "source_refs": [
+    "planner_message"
+   ]
+  }
+ ],
+ "data_facts": [],
+ "unresolved": []
+}
