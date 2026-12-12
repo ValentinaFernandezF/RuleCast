@@ -24,6 +24,8 @@ body { margin: 0; background: var(--bg); }
 button { font: inherit; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
 .muted { color: var(--muted); font-size: 13px; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; }
+.link:hover { text-decoration: underline; }
 
 /* Header */
 .topbar { display: flex; align-items: center; padding: 12px 24px; background: var(--surface); border-bottom: 1px solid var(--border); }

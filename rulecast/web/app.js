@@ -212,13 +212,23 @@ function renderLanes(p) {
   });
 }
 
+const TOP = 7;
+let showAll = false;
+
+function rankedProducts() {
+  return [...DATA.products].sort((a, b) => productStats(b).demand - productStats(a).demand);
+}
+
 function renderProductsTable() {
   const table = $("products");
   const head = el("tr");
   ["Product", "Category", ...DATA.warehouses.map((w) => `Stock ${w.Name}`), "Forecast 13 wks", "Days of stock"]
     .forEach((h, i) => head.append(el("th", i < 2 ? "left" : "", h)));
   table.replaceChildren(head);
-  DATA.products.forEach((p) => {
+  const ranked = rankedProducts();
+  $("products-title").textContent = showAll ? `All ${ranked.length} products` : `Top ${TOP} products by forecast`;
+  $("toggle-all").textContent = showAll ? `Show top ${TOP} only` : `Show all ${ranked.length}`;
+  (showAll ? ranked : ranked.slice(0, TOP)).forEach((p) => {
     const s = productStats(p);
     const row = el("tr");
     row.dataset.id = p.Id;
@@ -231,6 +241,12 @@ function renderProductsTable() {
     });
     table.append(row);
   });
+  if (selected) markSelectedRow(selected.Id);
+}
+
+function markSelectedRow(id) {
+  document.querySelectorAll("#products tr[data-id]").forEach((row) =>
+    row.classList.toggle("selected", Number(row.dataset.id) === id));
 }
 
 function selectProduct(id) {
@@ -239,8 +255,7 @@ function selectProduct(id) {
   renderTiles(selected);
   renderChart(selected);
   renderLanes(selected);
-  document.querySelectorAll("#products tr[data-id]").forEach((row) =>
-    row.classList.toggle("selected", Number(row.dataset.id) === id));
+  markSelectedRow(id);
 }
 
 async function refreshRules() {
@@ -259,7 +274,8 @@ async function initDashboard() {
   DATA = await call("GET", "/data");
   renderProductSelect();
   renderProductsTable();
-  selectProduct(DATA.products[0].Id);
+  selectProduct(rankedProducts()[0].Id);
+  $("toggle-all").addEventListener("click", () => { showAll = !showAll; renderProductsTable(); });
   await refreshRules();
 }
 
