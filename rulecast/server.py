@@ -99,6 +99,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+<<<<<<< HEAD
     def do_GET(self) -> None:
         if self.path == "/health":
             return self.reply({"status": "ok"})
@@ -126,17 +127,74 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply({"type": "question", "text": f"Something went wrong ({type(error).__name__}: "
                                                                    f"{error}). Please send it again."})
                 return self.reply({"error": f"{type(error).__name__}: {error}"}, 500)
+=======
+    def static(self, name: str) -> None:
+        path = (WEB_DIR / name).resolve()
+        if path.parent != WEB_DIR or not path.is_file():
+            self.reply({"error": "unknown path"}, 404)
+            return
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", CONTENT_TYPES.get(path.suffix, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0]
+        if path == "/health":
+            self.reply({"status": "ok"})
+        elif path == "/plan":
+            with STATE.lock:
+                self.reply(STATE.plan)
+        elif path == "/rules":
+            with STATE.lock:
+                self.reply({"rules": list(STATE.rules)})
+        elif path == "/data":
+            self.reply(dashboard_data())
+        elif path in ("/", "/index.html"):
+            self.static("index.html")
+        elif path.startswith("/web/"):
+            self.static(path[len("/web/"):])
+        else:
+            self.reply({"error": "unknown path"}, 404)
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY_BYTES:
+            self.reply({"error": "body too large"}, 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self.reply({"error": "body is not JSON"}, 400)
+            return
+        if self.path == "/reset":
+            with STATE.lock:
+                STATE.reset()
+            self.reply({"status": "ok"})
+        elif self.path == "/message":
+            self.reply(handle_message(body))
+        elif self.path == "/approve":
+            self.reply(handle_approve())
+        else:
+            self.reply({"error": "unknown path"}, 404)
+>>>>>>> origin/feature/planner-chat
 
     def log_message(self, format: str, *arguments) -> None:
         print(f"{self.command} {self.path}", flush=True)
 
 
 def main() -> None:
+<<<<<<< HEAD
     global SERVICE
     load_local_environment()  # a local .env, never overriding the environment (the image has no .env)
     print("Calculating the basic plan ...", flush=True)
     SERVICE = Service(DB_PATH)
     print(f"Ready on port {PORT}.", flush=True)
+=======
+    print(f"RuleCast (placeholder) ready on http://localhost:{PORT}/", flush=True)
+>>>>>>> origin/feature/planner-chat
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 
