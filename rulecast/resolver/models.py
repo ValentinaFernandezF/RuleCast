@@ -22,6 +22,9 @@ REPLY_TYPES = {
     "rule_conflict": QUESTION,
     "quantifier_missing": QUESTION,
     "undefined_measure": QUESTION,
+    "arrival_weeks": QUESTION,
+    "no_plan": DECLINE,
+    "plan_check_failed": DECLINE,
 }
 
 

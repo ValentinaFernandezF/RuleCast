@@ -143,6 +143,7 @@ Rules shared by the families:
 - In a check, `null` in a filter (`suppliers`, `products`, `warehouses`, `weeks`) means "all", as `checker.py` `selected_lines` reads it.
 - `==` on a sum becomes two `sum` checks (`<=` and `>=`).
 - A soft rule is supported only on `sum` families: its `penalty_euros_per_measure_unit` becomes the check's `penalty`. Any other soft rule → `unsupported_rule` (the checker has no penalty elsewhere).
+- Time basis `arrival_week` (how the model often writes "never hold more than …" and "can deliver at most …"): accepted for `stock_max` (it applies in arrival weeks anyway) and for the sum families over the **whole horizon** (every order arrives by week 13, so deliveries and orders of the horizon are the same lines; noted in `applied_defaults`). For a sum over some weeks only → `arrival_weeks` question, because the checker counts by order week.
 - A maximum stock applies only in weeks with a new arrival, from the product's first possible arrival (1 + shortest lead time); days round **down**. A start-of-week minimum starts from the first possible arrival, like safety stock (decision 2026-12-12).
 
 ### Selectors (`translate.py`)
@@ -170,6 +171,7 @@ Every calendar translation and country rule is written into `applied_defaults` (
 | `model_unresolved` | question, `data_gap` (missing information) or decline (no question possible) | The model marked something as unclear. |
 | `unsupported_rule` | decline | A kind of rule not built yet: a soft rule outside the sum families, a condition a family does not support, a cost limit for part of the plan, unsupported data-change fields. |
 | `quantifier_missing` | question | A `supplier_country` product selection without any/all. |
+| `arrival_weeks` | question | A sum counted by delivery week over only some weeks (orders or deliveries?). |
 | `undefined_measure` | question | A measure the README does not define (stock value: which value per unit?). |
 | `data_missing` / `data_implausible` | data_gap | (checks, §10) The new rule needs a value that is missing or looks wrong in the data. |
 | `impossible_rule` | decline | (checks, §10) The new rule cannot hold in any plan, e.g. more stock than the warehouse holds. |

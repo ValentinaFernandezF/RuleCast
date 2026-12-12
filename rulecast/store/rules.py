@@ -92,6 +92,12 @@ class RuleStore:
                      rule.summary, "[]", resolved_json))
         return change_set
 
+    def pending_id(self) -> int | None:
+        """The id of the pending change set, or None."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT id FROM rulecast_change_set WHERE status = ?", (PENDING,)).fetchone()
+        return None if row is None else row[0]
+
     def approve(self) -> ApprovedChange | None:
         """Activate the pending change set in one transaction; None when nothing is pending."""
         with self._connect() as connection:

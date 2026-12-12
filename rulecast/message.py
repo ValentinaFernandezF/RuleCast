@@ -29,6 +29,8 @@ class MessageResult:
     interpretation: object = None
     issue: object = None
     candidate: CandidatePreparation | None = None
+    plan: dict | None = None  # the verified candidate plan of a proposal (solve=True)
+    change_set: int | None = None  # the pending change set of a proposal
 
 
 # Reply type and texts.
@@ -103,9 +105,14 @@ def kept_rules(active, resolution: Resolution, catalog) -> tuple[tuple, tuple]:
     return prepared.rules, prepared.problems
 
 
-def solver_conflicts(candidate: CandidatePreparation) -> tuple:
-    """Hook for a future feasibility check on the prepared candidate."""
-    return ()
+def solver_conflicts(candidate: CandidatePreparation, database_path, solve: bool) -> tuple[tuple, dict | None]:
+    """(problems, plan): solve the candidate with all kept and new rules and verify it (rulecast/plans.py);
+    infeasible -> rule_conflict naming the active rules, or impossible_rule; no plan in time or a failed
+    check_plan -> decline. Without solve: no problems, no plan."""
+    if not solve:
+        return (), None
+    from rulecast.plans import solve_candidate
+    return solve_candidate(candidate, database_path)
 
 
 # The whole message.
@@ -137,8 +144,10 @@ def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=No
     return context
 
 
-def handle_message(body, *, database_path, catalog=None, model=None, client=None, step=None) -> MessageResult:
-    """Run one planner message; never solves, approves or activates anything."""
+def handle_message(body, *, database_path, catalog=None, model=None, client=None, step=None,
+                   solve: bool = False) -> MessageResult:
+    """Run one planner message; never approves or activates anything. solve=True (the server): a proposal
+    is only made with a solved, verified candidate plan (MessageResult.plan)."""
     step = step or (lambda name, data: nullcontext(_Quiet()))
     rules, conversation = RuleStore(str(database_path)), ConversationStore(str(database_path))
     prepared = prepare_message(body)
@@ -185,18 +194,24 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
                                getattr(error, "code", "rule_store_error"))
             span.update(output=reply, level="ERROR")
             return MessageResult(reply, draft, interpretation=interpretation, issue=error)
+        plan = None
         if resolution.ok:
-            resolution = replace(resolution, problems=tuple(solver_conflicts(candidate)))
+            with step("solve", {"solve": solve}) as solve_span:
+                problems, plan = solver_conflicts(candidate, database_path, solve)
+                solve_span.update(output={"problems": [p.code for p in problems],
+                                          "plan": plan and {k: v for k, v in plan.items() if k != "orders"}})
+            resolution = replace(resolution, problems=tuple(problems))
         reply = reply_for(resolution, catalog)
         span.update(output={"reply": reply, "problems": [p.code for p in resolution.problems]},
                     level="DEFAULT" if resolution.ok else "WARNING")
+    change_set = None
     if reply["type"] == PROPOSAL:
-        rules.add_pending(resolution, prepared.text, [f.name for f in prepared.files])
+        change_set = rules.add_pending(resolution, prepared.text, [f.name for f in prepared.files])
     waiting = _clarification(reply["type"], resolution.problems) if reply["type"] in (QUESTION, DATA_GAP) else None
     conversation.save(_update(snapshot.context, prepared.text, reply, waiting, read, draft),
                       expected_revision=snapshot.revision)
     return MessageResult(reply, draft, resolution, interpretation,
-                         candidate=candidate if resolution.ok else None)
+                         candidate=candidate if resolution.ok else None, plan=plan, change_set=change_set)
 
 
 def _ask_again(conversation, snapshot, text, read, what: str, error, code: str, field: str = "") -> dict:

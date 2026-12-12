@@ -1,0 +1,136 @@
+"""Plans: solve a candidate with its rules, verify it with the kit checker, explain it (docs/MESSAGE.md §6)."""
+
+from pathlib import Path
+import sys
+from time import perf_counter
+
+from ortools.sat.python import cp_model
+
+from rulecast.planning import RuleCompilationError, build_candidate_model, compile_rules
+from rulecast.resolver.catalog import planner
+from rulecast.resolver.models import DECLINE, QUESTION, Problem
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "challenge" / "tests"))
+import checker  # noqa: E402
+
+FEASIBILITY_SECONDS = 15.0  # one feasibility-only run of the conflict search
+CONFLICT_BUDGET_SECONDS = 90.0  # all runs of one conflict search together
+
+
+def _plan(result: dict, data, orders_check: dict, text: str = "") -> dict:
+    return {"orders": result["orders"], "cost": orders_check["cost"], "status": result["status"],
+            "seconds": result["seconds"], "explanation": text}
+
+
+def basic_plan(database_path) -> dict:
+    """The plan without rules (computed once by the server)."""
+    data = planner.load_data(str(database_path))
+    result = planner.solve(planner.build_model(data))
+    verified = checker.check_plan(checker.load_data(str(database_path)), result["orders"])
+    return _plan(result, data, verified, f"Basic plan without rules: {len(result['orders'])} order lines, "
+                                         f"cost {verified['cost']:,.2f} euros.")
+
+
+def data_changes(base, effective) -> dict:
+    """The checker's data_changes (checker.apply_changes) that turn the base data into the effective data."""
+    changes = {key: [] for key in ("lane", "price", "lead_time", "min_order_quantity", "demand", "capacity")}
+    for (s, p), lane in effective.lanes.items():
+        old = base.lanes.get((s, p))
+        if old is None:
+            changes["lane"].append({"supplier": s, "product": p, "price": lane["price"],
+                                    "lead_time_weeks": lane["lead_time_weeks"],
+                                    "min_order_quantity": lane["min_order_quantity"]})
+            continue
+        if lane["price"] != old["price"]:
+            changes["price"].append({"supplier": s, "product": p, "price": lane["price"]})
+        if lane["lead_time_weeks"] != old["lead_time_weeks"]:
+            changes["lead_time"].append({"supplier": s, "product": p, "lead_time_weeks": lane["lead_time_weeks"]})
+        if lane["min_order_quantity"] != old["min_order_quantity"]:
+            changes["min_order_quantity"].append({"supplier": s, "product": p,
+                                                  "min_order_quantity": lane["min_order_quantity"]})
+    for (s, p, week), price in effective.price_by_week.items():
+        if price != base.price_in_week(s, p, week):
+            changes["price"].append({"supplier": s, "product": p, "price": price, "weeks": [week]})
+    for (p, w, week), quantity in effective.demand.items():
+        if quantity != base.demand.get((p, w, week), 0):
+            changes["demand"].append({"product": p, "warehouse": w, "week": week, "quantity": quantity})
+    for (w, week), capacity in effective.capacity_by_week.items():
+        if capacity != base.capacity_in_week(w, week):
+            changes["capacity"].append({"warehouse": w, "week": week, "capacity": capacity})
+    return {key: value for key, value in changes.items() if value}
+
+
+def _checker_rules(rules) -> list[dict]:
+    return [{"rule": rule.rule_id or f"new:{rule.draft_rule['draft_key']}", "description": rule.summary,
+             "checks": [c for c in rule.resolved_rule.checks if c["type"] != "data_change"]} for rule in rules]
+
+
+def verify(database_path, candidate, orders: list) -> dict:
+    """checker.check_plan on the effective data with every kept and new rule."""
+    changes = data_changes(planner.load_data(str(database_path)), candidate.prepared_data)
+    return checker.check_plan(checker.load_data(str(database_path)), orders, _checker_rules(candidate.rules), changes)
+
+
+def _feasible(candidate, rules) -> str:
+    """Feasibility only (no objective), same reproducible settings as planner.solve."""
+    model = planner.build_model(candidate.prepared_data)
+    compile_rules(model, rules, candidate.prepared_data)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 8
+    solver.parameters.random_seed = 1
+    solver.parameters.max_time_in_seconds = FEASIBILITY_SECONDS
+    return solver.status_name(solver.solve(model.cp_model))
+
+
+def _conflict(candidate) -> tuple[Problem, ...]:
+    """No plan was found: is it proven infeasible, and with which active rules?"""
+    status = _feasible(candidate, candidate.rules)
+    if status != "INFEASIBLE":
+        return (Problem("no_plan", DECLINE, f"I could not calculate a plan with this rule in time (solver status "
+                                            f"{status}). It is not proven impossible."),)
+    new = [r for r in candidate.rules if r.origin == "proposed"]
+    active = [r for r in candidate.rules if r.origin == "active"]
+    names = "; ".join(r.summary for r in new)
+    if not active or _feasible(candidate, new) == "INFEASIBLE":
+        return (Problem("impossible_rule", DECLINE, f"No plan can satisfy this rule: {names}"),)
+    started, involved = perf_counter(), []
+    for rule in active:  # each active rule that cannot hold together with the new rules on its own
+        if perf_counter() - started > CONFLICT_BUDGET_SECONDS:
+            break
+        if _feasible(candidate, [*new, rule]) == "INFEASIBLE":
+            involved.append(rule)
+    involved = involved or active  # only the combination conflicts: name all of them
+    ids = tuple(r.rule_id for r in involved)
+    return (Problem("rule_conflict", QUESTION, f"No plan can satisfy this rule ({names}) together with the active "
+                                               f"rule{'s' if len(ids) > 1 else ''} {', '.join(ids)}. Which one "
+                                               "should change?", entity={"type": "rule", "name": ids[0]},
+                    candidates=tuple(f"{r.rule_id}: {r.summary}" for r in involved), affected=ids),)
+
+
+def solve_candidate(candidate, database_path) -> tuple[tuple[Problem, ...], dict | None]:
+    """(problems, plan) for a proposal: compile, solve, verify; a plan is returned only without problems."""
+    try:
+        model = build_candidate_model(candidate)
+    except RuleCompilationError as error:
+        return (Problem("unsupported_rule", DECLINE, f"I cannot apply this kind of rule yet: {error}"),), None
+    result = planner.solve(model)
+    if result is None:
+        return _conflict(candidate), None
+    verified = verify(database_path, candidate, result["orders"])
+    broken = {name: rule for name, rule in verified["rules"].items() if not rule["obeyed"]}
+    if verified["basic_violations"] or broken:
+        details = verified["basic_violations"][:3] + [f"{name}: {r['violations'][:2]}" for name, r in broken.items()]
+        return (Problem("plan_check_failed", DECLINE, "The calculated plan does not pass the plan check, so I do not "
+                                                      f"propose it: {'; '.join(map(str, details))}",
+                        value={"cost": verified["cost"], "status": result["status"], "seconds": result["seconds"]}),
+                ), None
+    return (), _plan(result, candidate.prepared_data, verified)
+
+
+def explain(new: dict, old: dict, added: list[str], removed: list[str]) -> str:
+    """What changed and which rule caused it."""
+    lines = [f"Activated: {'; '.join(added)}." if added else "", f"Removed: {', '.join(removed)}." if removed else ""]
+    difference = new["cost"] - old["cost"]
+    lines.append(f"The plan now has {len(new['orders'])} order lines (before: {len(old['orders'])}) and costs "
+                 f"{new['cost']:,.2f} euros ({'+' if difference >= 0 else '-'}{abs(difference):,.2f} euros).")
+    return " ".join(line for line in lines if line)

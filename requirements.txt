@@ -2,4 +2,5 @@ pypdf==7.3.1
 openai==3.68.0
 jsonschema==4.26.0
 python-dotenv==1.2.4
--r challenge/planner/requirements.txt
+ortools==9.15.6755
+langfuse==5.3.0

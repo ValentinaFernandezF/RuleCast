@@ -14,18 +14,20 @@ Status 2026-12-12, branch `planner`. Everything here was checked against the cod
 
 ## 1. The flow
 
-### `POST /message` (built, `rulecast/message.py` `handle_message`; not yet behind HTTP)
+### HTTP service (`rulecast/server.py`, root `Dockerfile`)
 
 ```
-body ─► intake ─► file reader ─► briefing ─► OpenAI draft ─► resolver ─► kept active rules (engine)
-     ─► checks ─► [solver conflict hook] ─► reply {type, text} ─► pending proposal (if proposal) ─► conversation saved
+start  ─► basic plan solved once (no rules, cached in memory) ─► GET /health 200
+POST /message ─► intake ─► file reader ─► briefing ─► OpenAI draft ─► resolver ─► candidate (engine: kept active
+              rules, effective data) ─► checks ─► solve + check_plan (solver_conflicts hook) ─► reply {type, text}
+              ─► proposal: pending change set + candidate plan saved ─► conversation saved
+POST /approve ─► RuleStore.approve() ─► candidate plan of that change set published + explanation
+GET /plan     ─► published plan, else the basic plan (never changes before /approve)
+GET /rules    ─► active rules (id, summary, family, defaults, check types, planner text, draft)
+POST /reset   ─► rule store, conversation and plan store emptied; ids restart at R1
 ```
 
-`handle_message` never solves, approves or activates anything, so `GET /plan` cannot change before approval. Every failing step becomes a reply, never an exception, except a bug in our own code (`docs/MESSAGE.md` §1).
-
-### `POST /approve` (not built)
-
-Intended: `RuleStore.approve()` activates the pending change set; the plan is computed with the active rules (compile → solve → verify) and published; `GET /plan` returns it. Today only `scripts/eval_cases.py` and tests call `RuleStore.approve()`, and no plan is computed with rules. The kit skeleton `challenge/service_skeleton/server.py` has all six routes, but its `/message` always declines and its `/approve` returns the basic plan.
+A proposal is made only with a solved plan that passes `challenge/tests/checker.py` `check_plan()` on the effective data with every kept and new rule. Details in `docs/MESSAGE.md` §6.
 
 ## 2. Components
 
@@ -44,12 +46,12 @@ Intended: `RuleStore.approve()` activates the pending change set; the plan is co
 | `handle_message` | `rulecast/message.py` `handle_message()`, `kept_rules()` | built | me |
 | Rule store | `rulecast/store/rules.py` `RuleStore` | built | both |
 | Conversation store | `rulecast/store/conversation.py` `ConversationStore` | built | teammate |
-| Compiler (checks → CP-SAT) | planned `rulecast/planning/compiler.py` | not built | teammate (plan) |
-| Solve with rules | `challenge/planner/planner.py` `solve()` exists for the basic plan only | not built | teammate (plan) |
-| Plan verification | planned `verify_plan()`; kit `challenge/tests/checker.py` `check_plan()` exists | not built | teammate (plan) |
-| Solver conflict check | hook `rulecast/message.py` `solver_conflicts()` returns nothing | not built | – |
-| Explanation / plan diff | – | not built | – |
-| HTTP server and root `Dockerfile` | – (only the kit skeleton and `challenge/Dockerfile`) | not built | – |
+| Compiler (checks → CP-SAT) | `rulecast/planning/compiler.py` `compile_rules()`: every checker check type (end/start stock min, maximum on arrival, line max, multiple, order size min, sums of spend/quantity/orders hard or soft, lost sales max, cost max) | built | teammate (base), me (other types) |
+| Solve with rules | `rulecast/plans.py` `solve_candidate()`: `build_candidate_model()` + kit `planner.solve()` | built | me |
+| Plan verification | `rulecast/plans.py` `verify()`: kit `check_plan()` with the rules' checks and `data_changes()` | built | me |
+| Solver conflict check | `rulecast/message.py` `solver_conflicts()` → `rulecast/plans.py` `_conflict()`: feasibility runs per active rule | built | me |
+| Explanation / plan diff | `rulecast/plans.py` `explain()`: activated/removed rules, order lines and cost before/after | built (template) | me |
+| HTTP server and root `Dockerfile` | `rulecast/server.py` `Service`; plan store `rulecast/store/plans.py` (`rulecast_plan`) | built, not yet run | me |
 | Eval script | `scripts/eval_cases.py` (calls `handle_message`, Langfuse traces) | built | me |
 
 Tests: `challenge/.venv/Scripts/python -m unittest discover -s tests -p "test_*.py"` → **208 tests, OK** (2026-12-12). No test runs message → proposal → approve → plan, because no plan is computed with rules.
@@ -127,8 +129,8 @@ Each line: the decision, and why.
 
 ### Decisions to make together (teammate and me)
 
-1. **Where the solve happens.** Her guide computes and verifies a candidate plan during `/message` and publishes it on `/approve` (`docs/PLANNER_ENGINE_GUIDE.md` §5); `handle_message` does not solve. Her way lets the solve detect conflicts before the proposal (filling `solver_conflicts`), at the cost of one solve inside the 300 s of `/message` (see §3).
-2. **The server.** Our own server (routes as in the skeleton) and a root `Dockerfile`, calling `handle_message` for `/message` and `RuleStore.approve()` + the published candidate for `/approve`, instead of editing `challenge/service_skeleton/server.py`. Reset must clear rules, conversation and any pending candidate (copying `db.original.sqlite` like the skeleton also removes our tables, INFERRED).
+1. **Closed 2026-12-12: the solve happens during `/message`**, in the `solver_conflicts` hook, only for a proposal; `/approve` publishes the stored candidate. Was: her guide computes and verifies a candidate plan during `/message` and publishes it on `/approve` (`docs/PLANNER_ENGINE_GUIDE.md` §5); `handle_message` does not solve. Her way lets the solve detect conflicts before the proposal (filling `solver_conflicts`), at the cost of one solve inside the 300 s of `/message` (see §3).
+2. **Closed 2026-12-12: our own server** `rulecast/server.py` and root `Dockerfile`; reset empties the stores instead of copying a database file (our code never writes the kit tables). Was: our own server (routes as in the skeleton) and a root `Dockerfile`, calling `handle_message` for `/message` and `RuleStore.approve()` + the published candidate for `/approve`, instead of editing `challenge/service_skeleton/server.py`. Reset must clear rules, conversation and any pending candidate (copying `db.original.sqlite` like the skeleton also removes our tables, INFERRED).
 3. **Edits to `challenge/planner/planner.py`.** Her guide plans to change `build_model()` and `solve()`; she already added `capacity_by_week`, `price_by_week` and two helpers to `Data`. `Catalog` no longer uses `planner.load_data()`, but `checks.py` copies the planner's largest-order bound. Extend, don't reshape; run all tests after each change.
 4. **One data reader per request.** Today `Catalog.capture`, the briefing's own SQL (`briefing.py:61-113`) and `planner.load_data` read the same data separately.
 5. **Plan verification.** Use the kit's `checker.check_plan()` instead of writing a second verifier; the resolver's checks are already in its format.

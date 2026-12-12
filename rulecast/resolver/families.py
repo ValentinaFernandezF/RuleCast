@@ -231,6 +231,14 @@ def _sum(rule: dict, ids: dict, weeks: tuple, ctx: Context, measure: str):
         return None
     if measure != "spend" and _whole(bound["amount"], ctx, "bound.amount") is None:
         return None
+    if rule["time"]["basis"] == "arrival_week":  # the checker sums by order week
+        if tuple(weeks) != tuple(ctx.catalog.weeks):
+            ctx.fail("arrival_weeks", f"Do you mean the orders placed in weeks {format_weeks(weeks)}, or the "
+                                      f"deliveries that arrive in weeks {format_weeks(weeks)}? I can count "
+                                      "orders by the week they are placed.", "time.basis", value=format_weeks(weeks))
+            return None
+        ctx.notes.append(f"Every order arrives by week {ctx.catalog.last_week}, so the deliveries of the whole "
+                         "horizon are the orders placed in it.")
     penalty = strength.get("penalty_euros_per_measure_unit") if strength["mode"] == "soft" else None
     if penalty is not None and penalty < 0:
         ctx.fail("invalid_draft", f"I did not understand the rule: the penalty {penalty} is negative.", "strength")
@@ -350,6 +358,7 @@ def _stock_value(rule: dict, ids: dict, weeks: tuple, ctx: Context):
 
 STOCK, EURO, UNITS = frozenset(STOCK_UNITS), frozenset({"euros"}), frozenset({"units"})
 SUM_OPS, ORDER, STOCK_WEEK = frozenset({"<=", ">=", "=="}), frozenset({"order_week"}), frozenset({"stock_week"})
+ARRIVAL = frozenset({"arrival_week"})  # a maximum applies in arrival weeks; a horizon total counts the same orders
 
 FAMILIES = (
     Family("stock_floor", frozenset({"end_stock"}), "per_product_warehouse_week", frozenset({">="}), STOCK,
@@ -357,16 +366,16 @@ FAMILIES = (
     Family("start_stock_floor", frozenset({"start_stock"}), "per_product_warehouse_week", frozenset({">="}), STOCK,
            STOCK_WEEK, _start_stock_floor),
     Family("stock_max", frozenset({"start_stock", "end_stock"}), "per_product_warehouse_week", frozenset({"<="}),
-           STOCK, STOCK_WEEK, _stock_max),
+           STOCK, STOCK_WEEK | ARRIVAL, _stock_max),
     Family("line_cap", frozenset({"order_line_quantity"}), "per_line", frozenset({"<="}), UNITS, ORDER, _line_cap),
     Family("line_multiple", frozenset({"order_line_quantity"}), "per_line", frozenset({"multiple_of"}), UNITS, ORDER,
            _line_multiple),
     Family("order_size_floor", frozenset({"order_quantity"}), "per_order", frozenset({">="}), UNITS, ORDER,
            _order_size_floor),
-    Family("spend_cap", frozenset({"purchase_spend"}), "sum", SUM_OPS, EURO, ORDER, _spend_cap, soft=True),
+    Family("spend_cap", frozenset({"purchase_spend"}), "sum", SUM_OPS, EURO, ORDER | ARRIVAL, _spend_cap, soft=True),
     Family("quantity_sum", frozenset({"quantity_sum", "order_quantity", "order_line_quantity"}), "sum", SUM_OPS,
-           UNITS, ORDER, _quantity_sum, soft=True),
-    Family("order_count", frozenset({"order_count"}), "sum", SUM_OPS, UNITS, ORDER, _order_count, soft=True),
+           UNITS, ORDER | ARRIVAL, _quantity_sum, soft=True),
+    Family("order_count", frozenset({"order_count"}), "sum", SUM_OPS, UNITS, ORDER | ARRIVAL, _order_count, soft=True),
     Family("lost_sales_cap", frozenset({"lost_sales"}), "sum", frozenset({"<="}), UNITS, STOCK_WEEK, _lost_sales_cap),
     Family("cost_cap", frozenset({"total_cost"}), "sum", frozenset({"<="}), EURO, BASES, _cost_cap),
     Family("stock_value", frozenset({"stock_value"}), None, frozenset({"<=", ">=", "==", "multiple_of"}),

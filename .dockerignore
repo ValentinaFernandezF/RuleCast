@@ -1,0 +1,9 @@
+.env
+.env.*
+**/.venv
+**/__pycache__
+.git
+analysis
+scripts/eval_results
+report.json
+plan.json

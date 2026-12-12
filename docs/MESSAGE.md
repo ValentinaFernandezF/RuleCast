@@ -5,17 +5,19 @@ Code: `rulecast/message.py`. Tests: `tests/test_message.py` (fake model client, 
 ## 1. `handle_message`
 
 ```python
-result = handle_message(body, database_path=DB_PATH, catalog=catalog, model=None, client=None, step=None)
+result = handle_message(body, database_path=DB_PATH, catalog=catalog, model=None, client=None, step=None, solve=False)
 result.reply            # {"type": "proposal" | "question" | "data_gap" | "decline", "text": "..."}: what the endpoint returns
 result.draft            # the model's draft (or None)
 result.resolution       # the Resolution after resolver and checks (or None)
 result.interpretation   # the interpreter's result: model, seconds, usage (or None)
 result.issue            # InputIssue, BriefingError, ModelIssue or the store/engine ValueError when a step failed
+result.plan             # solve=True and a proposal: the verified candidate plan {orders, cost, status, seconds}
+result.change_set       # a proposal: the id of the pending change set
 ```
 
 `model` and `client` go straight to `interpret()` (by default `OPENAI_MODEL` and a client built from `OPENAI_API_KEY`). `step(name, input)` is an optional context-manager factory for tracing spans (the eval script passes its Langfuse spans); by default it does nothing.
 
-`handle_message` **never solves, approves or activates anything**. A proposal only becomes a pending change set, so `GET /plan` cannot change before `POST /approve`.
+`handle_message` **never approves or activates anything**. A proposal only becomes a pending change set, so `GET /plan` cannot change before `POST /approve`. With `solve=True` (the server) a proposal also needs a solved plan that passes `check_plan`; tests and the eval script keep `solve=False` (no 90 s solve per turn).
 
 ### Steps, in this order
 
@@ -27,7 +29,7 @@ result.issue            # InputIssue, BriefingError, ModelIssue or the store/eng
 | 4 | model | `interpret(briefing, model, client)` | `ModelIssue` (timeout, rate limit, service error, schema mismatch, …) → `question` "please send it again" |
 | 5 | active rules and resolver | `RuleStore.list_active()`, `resolve(draft, catalog, active, briefing source ids)`, `kept_rules(active, resolution, catalog)` (the planner engine's `select_rule_set` + `prepare_resolved_rules`, `docs/RESOLVER.md` §3) | problems are normal results; a `ValueError` from the store or a `RuleSelectionError` from the engine → `question` "please send it again", with the error's `code` (or `rule_store_error`) |
 | 6 | checks | `check_resolution(resolution + problems of kept rules, catalog, kept)` (`docs/RESOLVER.md` §10) | problems are normal results |
-| 7 | solver conflict hook | `solver_conflicts(resolution, catalog, kept)`, only when there is no problem so far | returns no problems for now; it will call the compiler later (`docs/RESOLVER.md` §10.6) |
+| 7 | solve (hook) | `solver_conflicts(candidate, database_path, solve)`, only when there is no problem so far → `rulecast/plans.py` `solve_candidate()` (§6) | its problems replace the resolution's: `unsupported_rule`, `impossible_rule`, `rule_conflict`, `no_plan`, `plan_check_failed` |
 | 8 | reply | `reply_for(resolution, catalog)` (§2, §3) | – |
 | 9 | pending proposal | `RuleStore.add_pending(resolution, planner text, file names)` if the reply is a proposal (it discards an older pending proposal itself) | – |
 | 10 | conversation | `ConversationStore.save(context, expected_revision=...)`, always last (§4) | `StaleConversationState` is raised: someone else changed the conversation during the call |
@@ -142,11 +144,41 @@ Fields as defined in `rulecast/store/conversation.py:9-17` and validated by `rul
 
 `scripts/eval_cases.py` calls `handle_message` for each turn. In a turn that expects a proposal, it answers a question or data gap like the test script: with `if_question` when the type is allowed and the text contains the `mention` words, otherwise with the default answer from `challenge/tests/scoring.json`, at most `MAX_QUESTIONS_PER_TURN` times. A proposal is approved with `RuleStore.approve()` (stand-in for `POST /approve`). Non-proposal turns count as matched when the type is expected and `contains_words(text, mention)` holds; `contains_words` and `MAX_QUESTIONS_PER_TURN` are imported from `challenge/tests/run_tests.py`. Not copied from the test script: skipping the next turn when a proposal came back instead of an expected question.
 
-## 6. Not done yet
+## 6. Server, solve and plans (`rulecast/server.py`, `rulecast/plans.py`)
 
-- **Planner answers that state a value** ("Mekoralis Trading is in Vietnam"): the resolver now checks them and returns `confirmed_facts`, but nothing stores them. A facts-only message gets the decline "I found no rule"; a message with rules and facts stores only the rules (`RuleStore.add_pending` has no place for facts, and refuses a change without rules). Where facts are kept (conversation `confirmed_facts`, on approval?) is an open decision (`docs/OVERVIEW.md`).
-- Selecting products by supplier country (`supplier_country` selector, ex-11).
+`python -m rulecast.server` (root `Dockerfile`) reads `DB_PATH` and `PORT`; one call runs at a time (a lock).
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | 200 once the basic plan is solved (at start, about 75–90 s under `--cpus=4`) |
+| `POST /reset` | `RuleStore.reset()`, `ConversationStore.reset()`, `PlanStore.reset()`; ids restart at R1. The kit tables are never written (data changes and facts are applied in memory), so the data is already original. |
+| `POST /message` | `handle_message(..., solve=True)`; a proposal's plan is saved as the candidate of its change set (`rulecast_plan`, name `candidate`) |
+| `POST /approve` | `RuleStore.approve()`, then the candidate of exactly that change set is published with an explanation; nothing pending → the current plan and "Nothing was waiting for approval" (decision 2026-12-12) |
+| `GET /plan` | the published plan, else the basic plan |
+| `GET /rules` | active rules: `rule_id`, `summary`, `family`, `applied_defaults`, `check_types`, `planner_text`, `draft_rule` |
+
+An exception in a call is printed; `/message` then answers a `question` "please send it again", other calls a 500.
+
+**Solve (`solve_candidate`).** `build_candidate_model(candidate)` (kit model on the effective data + `compile_rules` for every kept and new rule), then the kit's `planner.solve()` (8 workers, seed 1, deterministic time 60). Then:
+
+| Result | Reply |
+|---|---|
+| a check type the compiler does not know | `unsupported_rule` → decline |
+| plan found, `check_plan` passes (basic constraints and every rule) | proposal; the plan is the candidate |
+| plan found, `check_plan` fails | `plan_check_failed` → decline naming the broken rules (decision 2026-12-12) |
+| no plan: feasibility-only run (15 s) says INFEASIBLE | new rules alone infeasible → `impossible_rule` (decline); else each active rule is tried with the new rules (15 s each, 90 s in all); those that are infeasible with them, or all if only the combination is → `rule_conflict` (question) naming them |
+| no plan, not proven infeasible | `no_plan` → decline with the solver status (decision 2026-12-12) |
+
+**Verification (`verify`).** `checker.check_plan(checker.load_data(db), orders, rules, data_changes)`: the rules' checks in the checker's format (without `data_change` checks) and `data_changes(base, effective)`, the differences between the kit data and the effective data (prices, lead times, MOQ, new lanes, demand, capacity) in `checker.apply_changes` format.
+
+**Explanation (`explain`).** Activated rules with their summaries, removed rules, order lines and cost (checker cost) before and after.
+
+**Time per call (INFERRED, not measured with rules).** Model up to about 60 s (one retry possible), one solve about 75–90 s, a conflict search at most about 105 s more: under 300 s.
+
+## 7. Not done yet
+
+- **Planner answers that state a value** ("Mekoralis Trading is in Vietnam"): the resolver now checks them and returns `confirmed_facts`, but nothing stores them. A facts-only message gets the decline "I found no rule"; a message with rules and facts stores only the rules (`RuleStore.add_pending` has no place for facts, and refuses a change without rules). Where facts are kept is an open decision (`docs/OVERVIEW.md`); ex-11 T2 needs it.
 - Closures written as `== 0` instead of `<= 0` are declined.
-- The solver conflict check (`solver_conflicts` is a hook that returns nothing).
-- The HTTP endpoints (`/health`, `/reset`, `/message`, `/approve`, `/plan`, `/rules`).
+- `aggregation.group_by` is ignored ("per week" sums become one total).
 - A `ValueError` from `RuleStore.add_pending` (its own validation of a resolved rule) is not caught; it would only come from a bug in our code.
+- The server has not been run yet (no `run_tests.py` result).

@@ -137,6 +137,16 @@ class LaterFamiliesTest(unittest.TestCase):
         checks = resolve(draft, catalog()).adds[0].checks
         self.assertEqual([(c["op"], c["penalty"]) for c in checks], [("<=", 2), (">=", 2)])
 
+    def test_arrival_week_basis(self):
+        arrival = lambda selection: {"basis": "arrival_week", "start_policy": "planning_start",  # noqa: E731
+                                     "selection": selection}
+        for name in ("ex-16 arrival-triggered maximum", "ex-14 coconut quantity cap"):
+            same = resolve(variant(name, time=arrival({"kind": "planning_horizon"})), catalog())
+            self.assertEqual(same.adds[0].checks, resolve(her_draft(name), catalog()).adds[0].checks, name)
+        part = resolve(variant("ex-14 coconut quantity cap", time=arrival({"kind": "week_range", "from_week": 5,
+                                                                           "to_week": 8})), catalog())
+        self.assertEqual([(p.code, p.reply_type) for p in part.problems], [("arrival_weeks", "question")])
+
     def test_undefined_stock_value_asks(self):
         draft = variant("ex-06 purchase budget", measure="stock_value",
                         aggregation={"mode": "per_product_warehouse_week", "group_by": []})
