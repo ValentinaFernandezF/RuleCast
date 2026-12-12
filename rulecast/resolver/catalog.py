@@ -32,15 +32,9 @@ class DataIssue:
     reason: str
 
 
-def _rows(connection, table: str) -> list[dict]:
-    cursor = connection.execute(f"SELECT * FROM {table}")
-    names = [d[0] for d in cursor.description]
-    return [dict(zip(names, row)) for row in cursor]
-
-
-def find_issues(connection) -> tuple[DataIssue, ...]:
+def find_issues(snapshot: dict) -> tuple[DataIssue, ...]:
     """Missing and implausible values, by generic rules per kind of field (docs/RESOLVER.md, Checks)."""
-    issues, tables = [], {table: _rows(connection, table) for table in _KEYS}
+    issues, tables = [], {table: snapshot[table] for table in _KEYS}
     for table, rows in tables.items():
         key = _KEYS[table]
         for row in rows:
@@ -150,7 +144,7 @@ class Catalog:
         for product in products:
             leads = [lane["lead_time_weeks"] for (_, p), lane in lanes.items() if p == product]
             first[product] = 1 + min(leads) if leads else None
-        return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first)
+        return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first, find_issues(rows))
 
     @classmethod
     def load(cls, database_path: str) -> "Catalog":
@@ -161,24 +155,3 @@ class Catalog:
             return cls.from_snapshot(cls.capture(connection))
         finally:
             connection.close()
-        products = {
-            pid: {"name": row["name"], "category": row["category"],
-                  "sku": extra[pid][0], "shelf_life_days": extra[pid][1]}
-            for pid, row in data.products.items()
-        }
-        suppliers = {sid: {"name": row["name"], "country": row["country"]} for sid, row in data.suppliers.items()}
-        warehouses = {wid: {"name": row["name"], "capacity": row["capacity"]} for wid, row in data.warehouses.items()}
-        demand_13 = {
-            (pid, wid): sum(data.demand.get((pid, wid, week), 0) for week in data.weeks)
-            for pid in products for wid in warehouses
-        }
-        first_arrival = {}
-        for pid in products:
-            leads = [lane["lead_time_weeks"] for (_, lane_pid), lane in data.lanes.items() if lane_pid == pid]
-            first_arrival[pid] = 1 + min(leads) if leads else None
-        return cls(
-            weeks=tuple(data.weeks), products=products, suppliers=suppliers, warehouses=warehouses,
-            lanes=dict(data.lanes),
-            skipped_lanes=tuple(sorted((lane["SupplierId"], lane["ProductId"]) for lane in data.skipped_lanes)),
-            demand_13=demand_13, first_arrival=first_arrival,
-        )

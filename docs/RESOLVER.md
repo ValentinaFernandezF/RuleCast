@@ -1,6 +1,6 @@
 # The resolver
 
-The resolver turns the model's understanding of a planner rule into exact numbers our code can enforce. It covers levels 1 and 2 (example cases ex-01 to ex-07). Code: `rulecast/resolver/` and `rulecast/store/`. Tests: `tests/test_resolver_*.py`.
+The resolver turns the model's understanding of a planner rule into exact numbers our code can enforce. It covers the level 1 and 2 rule families (example cases ex-01 to ex-07), plus data changes and planner-stated facts (added by the teammate, `rulecast/resolver/data_changes.py`). Code: `rulecast/resolver/` and `rulecast/store/rules.py`. Tests: `tests/test_resolver_*.py`. The whole system is described in `docs/OVERVIEW.md`.
 
 ## 1. What it is for
 
@@ -37,13 +37,14 @@ The resolver:
 | `active_rules` | The active rules from the rule store, needed to find the targets of "replace" and "remove". |
 | `evidence_ids` | Optional: the source ids the model was given (`planner_message`, `attachment:1/page:1`, …), to check `source_refs`. |
 
-### Output: a `Resolution` with three lists
+### Output: a `Resolution`
 
-| List | Content |
+| Field | Content |
 |---|---|
 | `adds` | One `ResolvedRule` per new rule (see below). |
 | `removes` | Active rules to remove: `rule_id`, how they were found (`rule_id` or `description`), and their summary. |
 | `problems` | Everything that stops the message. **If this list is not empty, nothing may become active.** |
+| `confirmed_facts` | The draft's `data_facts` (values the planner stated, e.g. a supplier's country), checked against the catalog by `resolve_fact`; only filled when there is no problem. |
 
 A **ResolvedRule** contains:
 
@@ -57,7 +58,8 @@ A **ResolvedRule** contains:
 | `checks` | The exact limits, **in the same format the kit's checker uses** (`challenge/tests/checker.py`), so they can be compared directly with the case files. |
 | `applied_defaults` | Every fixed README rule the resolver applied, in words, so the proposal and the explanation can mention it. |
 | `source_refs` | Evidence the rule came from. |
-| `draft_rule` | The original draft rule. This is what gets stored. |
+| `draft_rule` | The original draft rule. The store keeps it as the source of truth. |
+| `catalog_fingerprint`, `resolver_version` | What the rule was resolved against (`Catalog.fingerprint()`, `RESOLVER_VERSION` in `models.py`), so a saved copy can be checked for freshness (§7). |
 
 A **Problem** contains:
 
@@ -70,6 +72,7 @@ A **Problem** contains:
 | `entity`, `value` | The name or value that caused it, as written. |
 | `candidates` | Close catalog names ("Did you mean …?") or the candidate rules. |
 | `source_refs` | Evidence it refers to. |
+| `affected` | Names of the products or rules that depend on the problem (checks, §10), so the reply can name both sides. |
 
 ## 3. How it works, step by step
 
@@ -77,14 +80,14 @@ For each message, `resolve()` runs these steps. It collects **all** problems ins
 
 1. **Sanity checks on the draft** (`resolve.py`, sanity section):
    - Problems: an empty draft, an "add" without rules, a "remove" without a target, two rules with the same name, unknown evidence ids.
-   - Stated data values (`data_facts`) are not supported yet.
+   - Stated data values (`data_facts`) are checked by `resolve_fact` (`data_changes.py`) and returned as `confirmed_facts`; a fact that names an unknown entity or field is `invalid_draft`.
    - Anything the model itself marked as unclear (`unresolved`) blocks the message.
 2. **Operations:**
    - `add` adds rules next to the active ones.
    - `replace` removes the target rules and adds the new ones, both or nothing.
    - `remove` removes the target rules.
    - Targets are found by `rule_id`, or else by the catalog names in the target's description. Exactly one matching active rule is needed, otherwise it is a question. The resolver never guesses.
-3. **Rule family** (`families.py`): the combination of measure, operator, unit and kind of week decides the family. An unknown combination is declined.
+3. **Rule family** (`families.py`): the combination of measure, operator, unit and kind of week decides the family. An unknown combination is declined. A rule of kind `data_change` goes to `resolve_data_change` (`data_changes.py`) instead.
 4. **Scope to ids** (`translate.py`, scope section):
    - Each selector becomes a set of ids: `all`, a name, a category, a SKU, "all except …".
    - Names are compared exactly, ignoring case and extra spaces. Anything else is `name_not_found`, with up to 3 close names as suggestions.
@@ -93,7 +96,9 @@ For each message, `resolve()` runs these steps. It collects **all** problems ins
 7. **Amounts to units** (`translate.py`, units section): days and weeks of stock become whole units with the README formula, using exact fractions (see §4).
 8. **Checks:** the family writes the checks in the checker's format.
 
-`resolve_rule(rule, catalog)` does steps 3 to 8 for a single rule. The planning code uses it to rebuild the checks of every active rule from its stored draft rule before each solve. Units are therefore never stored, only recomputed.
+`resolve_rule(rule, catalog)` does steps 3 to 8 for a single rule.
+
+**How the active rules get their checks (one way only).** The rule store saves each resolved rule next to its draft, stamped with the catalog fingerprint and `RESOLVER_VERSION`. Everyone who needs the active rules' checks goes through the planner engine: `select_rule_set(active, change)` (active rules minus the ones the change replaces or removes) and then `prepare_resolved_rules(selected, catalog)`, which reuses a saved resolution while `is_current()` holds and otherwise calls `resolve_rule` on the stored draft (both in `rulecast/planning/engine.py`, teammate). `rulecast/message.py` `kept_rules()` wraps the two for the checks and the eval script. An active rule that no longer resolves becomes a problem naming its rule id; it is never skipped. Re-resolving all rules takes about 0.02 s.
 
 ## 4. Fixed rules and formulas
 
@@ -121,6 +126,7 @@ For each message, `resolve()` runs these steps. It collects **all** problems ins
 | `stock_floor` | "Keep 30 days of safety stock for all drinks." | `end_stock_min`: `[product, warehouse, week, min units]` | ex-01, ex-03, ex-05 |
 | `line_cap` | "Do not order from Wiszelka Partners in weeks 4 to 6." | `line_max`: `[supplier, product, warehouse, order week, max units, exempt below or null]` | ex-02, ex-04, ex-07 |
 | `spend_cap` | "In weeks 1 to 4, spend at most 90,000 euros." | `sum`: one total over the selected lines; `null` in a dimension means "all" | ex-06 |
+| `data_change` (teammate) | "Munich has only 40 % of its capacity from week 6." | `{"type": "data_change", "change": …}`: set or multiply a price, lead time, MOQ, capacity or demand, or add a lane; applied by `rulecast/planning/data.py` `prepare_data()` | ex-15 |
 
 Later levels add rows to the family table in `families.py`. The other parts stay the same.
 
@@ -135,15 +141,16 @@ Later levels add rows to the family table in `families.py`. The other parts stay
 | `target_not_found` / `target_ambiguous` | question | "Replace/remove" matches no active rule, or more than one. |
 | `invalid_draft` | question | The draft is inconsistent (empty, duplicate names, bad number, unknown evidence). |
 | `model_unresolved` | question, `data_gap` (missing information) or decline (no question possible) | The model marked something as unclear. |
-| `unsupported_rule` | decline | A kind of rule not built yet: stated data values, data changes, soft rules, other families. |
+| `unsupported_rule` | decline | A kind of rule not built yet: soft rules, other families (e.g. maximum stock), the `supplier_country` selector, unsupported data-change fields. |
 | `data_missing` / `data_implausible` | data_gap | (checks, §10) The new rule needs a value that is missing or looks wrong in the data. |
 | `impossible_rule` | decline | (checks, §10) The new rule cannot hold in any plan, e.g. more stock than the warehouse holds. |
 | `rule_conflict` | question | (checks, §10) The new rule fits alone, but not together with active rules; names those rules. |
+| `scope_changed` | question | (planner engine) An active rule's saved scope differs from its scope on the current data; the planner must confirm it. |
 
 ## 7. Rule store (`rulecast/store/rules.py`)
 
 - **Where:** two tables in the planning database, `rulecast_rule` and `rulecast_change_set`. The kit's tables are never written.
-- **What is stored:** for each rule, the planner's text, the files, the **draft rule**, the summary, its id (`R1`, `R2`, … per case) and its status. No units are stored.
+- **What is stored:** for each rule, the planner's text, the files, the **draft rule**, the summary, its id (`R1`, `R2`, … per case), its status, and the resolved rule (`resolved_rule`, versioned JSON from `rulecast/resolver/serialization.py`) as a cache, see §3. A table `rulecast_store_state` holds an epoch id that `reset()` renews.
 - **Lifecycle:** `pending` → `active` on approval → `replaced` or `removed`. A new message without approval sets the old proposal to `discarded`.
 - **Interface:**
 
@@ -151,25 +158,32 @@ Later levels add rows to the family table in `families.py`. The other parts stay
 |---|---|---|
 | `add_pending(resolution, planner_text, files)` | after a resolution without problems | stores the proposal; replaces an older one that was not approved |
 | `approve()` | `POST /approve` | activates the proposal in one transaction, gives the next ids, marks removed rules |
-| `list_active()` | before resolving a message, before solving, `GET /rules` | the active rules in order |
+| `list_active()` | before resolving a message, before solving, `GET /rules` | the active rules in order; raises `ValueError` if a saved resolution does not match its draft |
+| `resolution_snapshot()` (teammate) | before a candidate calculation | catalog rows, active rules, confirmed facts and a `state_token` in one read |
+| `refresh_resolutions(updates, expected_token=…)` (teammate) | after the engine re-resolved stale rules | writes the fresh resolutions back if nothing changed since the snapshot; not called by `handle_message` |
 | `reset()` | `POST /reset` | empties the store; ids start at R1 again |
 
 ## 8. How to use it
 
 ```python
-from rulecast.resolver import Catalog, check_resolution, resolve, resolve_rule
+from rulecast.message import kept_rules
+from rulecast.resolver import Catalog, Resolution, check_resolution, resolve
 from rulecast.store import RuleStore
 
 catalog = Catalog.load(DB_PATH)                 # once, at start-up
 store = RuleStore(DB_PATH)
 
-resolution = check_resolution(resolve(draft, catalog, store.list_active()), catalog, store.list_active())
+active = store.list_active()
+resolution = resolve(draft, catalog, active)
+kept, unresolved = kept_rules(active, resolution, catalog)       # through the planner engine
+resolution = check_resolution(Resolution(resolution.adds, resolution.removes, resolution.problems + unresolved),
+                              catalog, kept)
 if resolution.ok:
     store.add_pending(resolution, planner_text)      # reply "proposal" with the summaries
 else:
     ...                                               # reply from resolution.problems
 store.approve()                                       # on POST /approve
-checks = [resolve_rule(r.draft_rule, catalog)[0].checks for r in store.list_active()]   # before each solve
+checks = [r.resolved_rule.checks for r in kept_rules(store.list_active(), Resolution(), catalog)[0]]  # before a solve
 ```
 
 Run the tests from the repository root:
@@ -288,11 +302,11 @@ The reply step turns this into a `question` to the planner that names the produc
 
 ## 10. Checks (`rulecast/resolver/checks.py`)
 
-`check_resolution(resolution, catalog, active_rules)` runs after `resolve()` and before anything is saved. It re-resolves the active rules (minus the ones the message replaces or removes), checks the **new** rules only, and returns a new `Resolution` with its problems appended. It collects every problem and never stops at the first. Like the resolver, it never calls the model and never writes. The full design is in `docs/CHECKS_AND_REPLY_PLAN.md`, Part A.
+`check_resolution(resolution, catalog, kept_rules)` runs after `resolve()` and before anything is saved. `kept_rules` are the active rules the change keeps, already resolved by the planner engine (§3); the function does not select or resolve active rules itself. It checks the **new** rules only (active rules passed when they were added) and returns the same `Resolution` with its problems appended, keeping `confirmed_facts`. It collects every problem and never stops at the first. Like the resolver, it never calls the model and never writes. Families without a data-gap rule (`data_change`) are skipped by the data-gap step.
 
 ### 10.1 Data issues (`Catalog.issues`)
 
-`Catalog.load()` scans `Product`, `Supplier`, `Supplier_Product` and `Warehouse` once with its own read-only query (`find_issues`). The lane that the kit planner skips is included. The rules are generic, never a list of known ids:
+`Catalog.from_snapshot()` (used by `Catalog.load()` and by the planner engine for corrected data) scans the captured `Product`, `Supplier`, `Supplier_Product` and `Warehouse` rows (`find_issues`). The lane without a lead time is included, because the rows come straight from the tables. The rules are generic, never a list of known ids:
 
 | Rule | Kind |
 |---|---|
@@ -318,4 +332,52 @@ An issue counts only if the rule's checks read that value for the ids the rule r
 - **Stock floors vs capacity.** Per warehouse and week, the units needed are the sum over products of the largest floor per (product, warehouse, week). If the new rules alone need more than the capacity → `impossible_rule`. If they fit alone but not with the active floors → `rule_conflict`, naming the active rules that raise a floor in that week (`candidates` = "R1: summary", `affected` = rule ids). Floors are end-of-week stock, and capacity limits end-of-week stock, so this is a proof, not a guess.
 - **Largest days that fit.** For one new rule in days or weeks of stock, the problem's `value["largest_days"]` is the largest whole number of days that would still fit, found by a binary search with the same formula. The reply text can offer it.
 - **Minimum spend above what can be bought.** A `>=` spend larger than Σ (planner's largest order line × price) over the lanes, warehouses and order weeks in scope → `impossible_rule`. The largest line is the planner's own bound `ceil(22 × average weekly demand) + MOQ`.
-- **Later:** the solver conflict check with one on/off literal per rule (plan §A.3), once the compiler exists.
+- **Not built:** a `line_max` with 0 < max < MOQ of a lane is a closure in disguise (that lane can only get 0); the plan was to mention it in `applied_defaults`, not to raise a problem.
+
+Verified on the kit data for ex-13 (all products; capacity Hamburg 86,000, Munich 81,000; largest week): 25 days need 40,958 / 38,425 units (fits, ex-13 T2 proposal); 52 days 85,178 / 79,902 (fits); 53 days 86,822 / 81,441 (does not fit); 90 days 147,416 / 138,285 (ex-13 T1 decline). Tests compute these sums from the catalog instead of copying them.
+
+### 10.4 Order of the checks
+
+| Order | Step | Runs on | Problem codes → reply type |
+|---|---|---|---|
+| 0 | resolver | the draft | existing codes; its problems do not stop steps 1–3, so one reply names every cause |
+| 1 | kept active rules (`kept_rules`) | active rules minus removals | the resolver's codes for an active rule that no longer resolves, named "Active rule Rn"; `scope_changed` |
+| 2 | data gaps | new rules | `data_missing`, `data_implausible` → data_gap |
+| 3 | impossibility, new rules alone | new rules | `impossible_rule` → decline |
+| 4 | capacity conflicts with active floors | new + kept rules | `rule_conflict` → question |
+| 5 | solver conflict check (**not built**) | new + kept rules | `impossible_rule`, `rule_conflict`; only when 0–4 found nothing |
+
+### 10.5 Design for the next families (not built)
+
+Data gaps, same mechanism (fields the family reads ∩ `Catalog.issues`, limited to the resolved ids):
+
+| Next family / selector | Data gap when |
+|---|---|
+| `supplier_country` selector (ex-11) | a supplier of a candidate product has a missing country (ex-11 T1: Mekoralis) or an inconsistent spelling (ex-11 T2: Siamelle `'TH'`); name the supplier **and** the products whose selection depends on it |
+| maximum stock (`start_stock_max_on_arrival`, ex-12, ex-16 T7) | as `stock_floor` |
+| shelf-life rules | a selected product has a missing or non-positive shelf life (Kitchen Roll 4-pack, 0) |
+| multiple / minimum quantity (ex-10, ex-16 T3) | a lane in scope has a missing or non-positive MOQ |
+| a rule that names one lane | that lane's lead time, price or MOQ is missing or implausible |
+| data changes (ex-15) | the base value of a `multiply_base_value` change is missing or implausible |
+
+Once data changes and facts apply, the checks must read the effective values (base data + approved changes and facts), because a change can repair a gap (INFERRED).
+
+Cheap impossibility checks for the next families:
+
+| Family | Cheap check |
+|---|---|
+| maximum stock on arrival | pairwise with floors: for the same (product, warehouse, week), a maximum below an active minimum. In an arrival week, start stock ≥ end stock ≥ minimum > maximum (README line 172, `checker.py:234-241`). This is ex-12 T2 (max 30 days vs the active 45 days for snacks) → `rule_conflict`. INFERRED: a strong signal, not a full proof, because a product could get no arrival at all. |
+| quantity sum / multiple / minimum order size | `multiple_of m` with an active `line_max` 0 < max < m on the same line; a minimum order size above the planner's largest line |
+| capacity data change (ex-15) | the reduced capacity against the active floors, with the same sum as §10.3 |
+| lost-sales / cost caps | none without the solver |
+
+### 10.6 Solver conflict check (design, not built)
+
+`rulecast/message.py` `solver_conflicts()` is the hook; it returns no problems until the compiler exists.
+
+1. Build the base model (kit `build_model`) on the effective data. Compile every kept and new rule behind one Boolean literal `on[r]` (`OnlyEnforceIf(on[r])`).
+2. Add all `on[r]` as assumptions; solve for feasibility only (no objective) with a short fixed budget (deterministic time, fixed seed and workers, like `planner.py` `solve()`).
+3. `INFEASIBLE`: `sufficient_assumptions_for_infeasibility()` gives literals that cannot all hold. Only new rules → `impossible_rule` (decline); with active rules → `rule_conflict` (question) naming them by id and summary.
+4. `FEASIBLE` / `OPTIMAL`: no conflict. `UNKNOWN` (budget used up): not proven; propose and log it. A timeout is never reported as proof.
+
+It needs from the compiler: "add one resolved rule's checks to a model behind a given literal", a feasibility-only solve with a budget, and the literal → rule id map. The teammate's engine may instead solve the full candidate during `/message`; then infeasibility of that solve fills this hook (open decision, `docs/OVERVIEW.md`).

@@ -1,0 +1,202 @@
+"""POST /message: intake -> reader -> briefing -> model -> resolver -> checks -> reply (docs/MESSAGE.md)."""
+
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, replace
+
+from rulecast.agent import build_briefing, prepare_message, read_attachments
+from rulecast.agent.briefing import BriefingError
+from rulecast.agent.intake import InputIssue
+from rulecast.agent.interpreter import interpret
+from rulecast.planning import prepare_resolved_rules, select_rule_set
+from rulecast.resolver import Resolution, check_resolution, resolve
+from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION
+from rulecast.store import ConversationStore, RuleStore
+
+PROPOSAL = "proposal"
+PRIORITY = (DECLINE, DATA_GAP, QUESTION)
+OPENINGS = {
+    QUESTION: "I need an answer before I can apply this:",
+    DATA_GAP: "This needs a value that is missing or looks wrong in the data:",
+    DECLINE: "I cannot apply this:",
+}
+
+
+@dataclass
+class MessageResult:
+    reply: dict
+    draft: dict | None = None
+    resolution: Resolution | None = None
+    interpretation: object = None
+    issue: object = None
+
+
+# Reply type and texts.
+
+def reply_type(resolution: Resolution) -> str:
+    if resolution.problems:
+        kinds = {p.reply_type for p in resolution.problems}
+        return next(kind for kind in PRIORITY if kind in kinds)
+    return PROPOSAL if resolution.adds or resolution.removes else DECLINE
+
+
+def _missing(text: str, part: str) -> bool:
+    return part.casefold() not in text.casefold()
+
+
+def problem_line(problem) -> str:
+    """The problem's message, plus its entity, value, candidates and affected names when the message lacks them."""
+    line = problem.message
+    if problem.entity and problem.entity.get("name") and _missing(line, problem.entity["name"]):
+        line += f" ({problem.entity['type']}: {problem.entity['name']})"
+    if problem.value is not None and not isinstance(problem.value, dict) and _missing(line, str(problem.value)):
+        line += f" (value: {problem.value})"
+    extra = [c for c in problem.candidates if _missing(line, c)]
+    if extra:
+        line += " Candidates: " + "; ".join(extra) + "."
+    extra = [a for a in problem.affected if _missing(line, a)]
+    if extra:
+        line += " Affected: " + ", ".join(extra) + "."
+    return line
+
+
+def problem_text(resolution: Resolution) -> str:
+    kind = reply_type(resolution)
+    ordered = sorted(resolution.problems, key=lambda p: PRIORITY.index(p.reply_type))
+    return "\n".join([OPENINGS[kind]] + [f"- {problem_line(p)}" for p in ordered])
+
+
+def _by_keyword(selector: dict) -> bool:
+    if selector["kind"] == "match":
+        return selector["field"] == "name_contains"
+    parts = selector.get("selectors", []) + [selector[k] for k in ("base", "excluded") if k in selector]
+    return any(_by_keyword(part) for part in parts)
+
+
+def proposal_text(resolution: Resolution, catalog) -> str:
+    lines = []
+    for rule in resolution.adds:
+        lines.append(rule.summary)
+        if _by_keyword(rule.draft_rule["scope"]["products"]):
+            names = [catalog.products[p]["name"] for p in rule.scope_ids["products"]]
+            lines.append("Products matched: " + ", ".join(names) + ".")
+        lines += rule.applied_defaults
+    verb = "replaces" if resolution.adds else "removes"
+    lines += [f"This {verb} {r.rule_id}: {r.summary}" for r in resolution.removes]
+    return "I understood:\n" + "\n".join(f"- {line}" for line in lines) + "\nApprove to activate."
+
+
+def reply_for(resolution: Resolution, catalog) -> dict:
+    kind = reply_type(resolution)
+    if kind == PROPOSAL:
+        return {"type": PROPOSAL, "text": proposal_text(resolution, catalog)}
+    if not resolution.problems:
+        return {"type": DECLINE, "text": "I cannot apply this: I found no rule in the message."}
+    return {"type": kind, "text": problem_text(resolution)}
+
+
+def kept_rules(active, resolution: Resolution, catalog) -> tuple[tuple, tuple]:
+    """(active rules the change keeps, resolved by the planner engine; problems of those that do not resolve)."""
+    change = Resolution(removes=resolution.removes) if resolution.removes else None
+    selected = select_rule_set(active, change)
+    prepared = prepare_resolved_rules(selected, catalog)
+    owner = {rule.draft_rule["draft_key"]: rule.rule_id for rule in selected}  # a key used by two approved messages names the later rule
+    return prepared.rules, tuple(replace(p, message=f"Active rule {owner[p.draft_key]}: {p.message}",
+                                         affected=(owner[p.draft_key],)) if p.draft_key in owner else p
+                                 for p in prepared.problems)
+
+
+def solver_conflicts(resolution: Resolution, catalog, kept) -> tuple:
+    """Hook for the solver conflict check (docs/RESOLVER.md §10.6); returns no problems until the compiler exists."""
+    return ()
+
+
+# The whole message.
+
+def _evidence(read) -> list[dict]:
+    return [{"text": c.text, "source": asdict(c.source), "source_id": f"attachment:{c.source.attachment_index}/"
+             f"{c.source.location}", "name": c.source.name, "location": c.source.location, "role": c.role,
+             "fields": c.fields} for c in read.chunks]
+
+
+def _clarification(kind: str, problems) -> dict:
+    return {"reply_type": kind, "problems": [{"code": p.code, "entity": p.entity, "field": p.field,
+                                              "value": p.value} for p in problems]}
+
+
+def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=None, draft=None) -> dict:
+    """Add the turn; keep the request pending while a question waits (waiting), else clear it."""
+    context["messages"] = context.get("messages", []) + [{"role": "planner", "text": text},
+                                                         {"role": "agent", "text": reply["text"]}]
+    if waiting is None:
+        context.update(pending_request=None, pending_draft=None, pending_clarification=None)
+        return context
+    context["pending_request"] = context.get("pending_request") or text  # the original request stays
+    if draft is not None:
+        context["pending_draft"] = draft
+    context["pending_clarification"] = waiting
+    if read is not None:
+        context["evidence"] = context.get("evidence", []) + _evidence(read)
+    return context
+
+
+def handle_message(body, *, database_path, catalog, model=None, client=None, step=None) -> MessageResult:
+    """Run one planner message; never solves, approves or activates anything."""
+    step = step or (lambda name, data: nullcontext(_Quiet()))
+    rules, conversation = RuleStore(str(database_path)), ConversationStore(str(database_path))
+    prepared = prepare_message(body)
+    if isinstance(prepared, InputIssue):
+        return MessageResult({"type": DECLINE, "text": f"I could not read the message: {prepared.message} "
+                                                       f"(field {prepared.field})."}, issue=prepared)
+    snapshot = conversation.load()
+    read = read_attachments(prepared)
+    with step("briefing", {"text": prepared.text, "files": [f.name for f in prepared.files]}) as span:
+        try:
+            briefing = build_briefing(read, database_path=database_path)
+        except BriefingError as error:
+            reply = _ask_again(conversation, snapshot, prepared.text, read, "prepare this message", error,
+                               "briefing_error")
+            span.update(output=reply, level="ERROR")
+            return MessageResult(reply, issue=error)
+        span.update(output={"source_ids": sorted(briefing.payload["sources"])})
+    interpretation = interpret(briefing, model=model, client=client)
+    if not interpretation.ok:
+        issue = interpretation.issue
+        reply = _ask_again(conversation, snapshot, prepared.text, read, "interpret this message", issue.message,
+                           issue.code, issue.field or "")
+        return MessageResult(reply, interpretation=interpretation, issue=issue)
+    draft = interpretation.draft
+    with step("resolver and checks", draft) as span:
+        try:  # stored rules that do not load or select (ValueError, incl. RuleSelectionError) must not fail the call
+            active = rules.list_active()
+            resolution = resolve(draft, catalog, active, set(briefing.payload["sources"]))
+            kept, unresolved = kept_rules(active, resolution, catalog)
+        except ValueError as error:
+            reply = _ask_again(conversation, snapshot, prepared.text, read, "load the active rules", error,
+                               getattr(error, "code", "rule_store_error"))
+            span.update(output=reply, level="ERROR")
+            return MessageResult(reply, draft, interpretation=interpretation, issue=error)
+        resolution = check_resolution(replace(resolution, problems=resolution.problems + unresolved), catalog, kept)
+        if resolution.ok:
+            resolution = replace(resolution, problems=tuple(solver_conflicts(resolution, catalog, kept)))
+        reply = reply_for(resolution, catalog)
+        span.update(output={"reply": reply, "problems": [p.code for p in resolution.problems]},
+                    level="DEFAULT" if resolution.ok else "WARNING")
+    if reply["type"] == PROPOSAL:
+        rules.add_pending(resolution, prepared.text, [f.name for f in prepared.files])
+    waiting = _clarification(reply["type"], resolution.problems) if reply["type"] in (QUESTION, DATA_GAP) else None
+    conversation.save(_update(snapshot.context, prepared.text, reply, waiting, read, draft),
+                      expected_revision=snapshot.revision)
+    return MessageResult(reply, draft, resolution, interpretation)
+
+
+def _ask_again(conversation, snapshot, text, read, what: str, error, code: str, field: str = "") -> dict:
+    """Save the turn as a waiting question and return it; used when a step fails, never raises."""
+    reply = {"type": QUESTION, "text": f"I could not {what} ({error}). Please send it again."}
+    waiting = {"reply_type": QUESTION, "problems": [{"code": code, "entity": None, "field": field, "value": None}]}
+    conversation.save(_update(snapshot.context, text, reply, waiting, read), expected_revision=snapshot.revision)
+    return reply
+
+
+class _Quiet:
+    def update(self, **_):
+        pass

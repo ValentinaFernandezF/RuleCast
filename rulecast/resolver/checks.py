@@ -1,5 +1,6 @@
 """Checks after the resolver, before anything is saved: data gaps, impossible rules, conflicts (no solver)."""
 
+from dataclasses import replace
 from fractions import Fraction
 import math
 
@@ -7,10 +8,6 @@ from .catalog import MISSING
 from .models import Context, Resolution
 from .resolve import resolve_rule
 from .translate import exact, format_weeks
-
-FIELD_WORDS = {"LeadTimeWeeks": "lead time", "Price": "price", "Capacity": "capacity",
-               "MinOrderQuantity": "minimum order quantity", "ShelfLifeDays": "shelf life", "Country": "country"}
-
 
 def _code(issue) -> str:
     return "data_missing" if issue.kind == MISSING else "data_implausible"
@@ -116,9 +113,9 @@ def _needed(floors: dict, *more: dict) -> dict[tuple[int, int], int]:
 
 
 def _over(needed: dict, capacity: dict) -> dict[int, tuple[int, int]]:
-    """Per warehouse over capacity: the week with the most units needed, and those units."""
+    """Per warehouse over capacity: the first week with the most units needed, and those units."""
     worst = {}
-    for (w, t), units in needed.items():
+    for (w, t), units in sorted(needed.items()):
         if w in capacity and units > capacity[w] and units > worst.get(w, (0, 0))[1]:
             worst[w] = (t, units)
     return worst
@@ -188,18 +185,16 @@ def _capacity(resolution: Resolution, catalog, active) -> list:
     return ctx.problems
 
 
-def check_resolution(resolution: Resolution, catalog, active_rules=()) -> Resolution:
+def check_resolution(resolution: Resolution, catalog, kept_rules=()) -> Resolution:
     """Append data-gap, impossibility and conflict problems for the new rules; collects all, never stops early.
 
-    active_rules: objects with rule_id, draft_rule, summary (as RuleStore.list_active()); re-resolved here."""
-    removed = {r.rule_id for r in resolution.removes}
-    active = [(r.rule_id, r.summary, resolved) for r in active_rules if r.rule_id not in removed
-              for resolved in [resolve_rule(r.draft_rule, catalog)[0]] if resolved is not None]
+    kept_rules: the active rules the change keeps, already resolved (rulecast.message.kept_rules)."""
+    active = [(r.rule_id, r.summary, r.resolved_rule) for r in kept_rules]
     problems = []
     for rule in resolution.adds:
         ctx = Context(catalog, rule.draft_key, rule.source_refs)
-        GAPS[rule.family](rule, ctx)
+        GAPS.get(rule.family, lambda *_: None)(rule, ctx)  # data_change has no data-gap check
         _minimum_spend(rule, ctx)
         problems += ctx.problems
     problems += _capacity(resolution, catalog, active)
-    return Resolution(resolution.adds, resolution.removes, resolution.problems + tuple(problems))
+    return replace(resolution, problems=resolution.problems + tuple(problems))

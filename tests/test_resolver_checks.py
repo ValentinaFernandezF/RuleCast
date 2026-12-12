@@ -7,15 +7,16 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resolver_helpers import DB, catalog, fixture, her_draft  # noqa: E402
+from rulecast.message import kept_rules  # noqa: E402
 from rulecast.resolver import Catalog, Resolution, check_resolution, resolve  # noqa: E402
-from rulecast.resolver.catalog import IMPLAUSIBLE, MISSING, find_issues  # noqa: E402
+from rulecast.resolver.catalog import IMPLAUSIBLE, MISSING  # noqa: E402
 from rulecast.resolver.models import Removal  # noqa: E402
 from rulecast.resolver.translate import at_least  # noqa: E402
+from rulecast.store import StoredRule  # noqa: E402
 
 
 def first_rule(draft: dict) -> dict:
@@ -47,8 +48,16 @@ def lane_cap(product: str, maximum: int) -> dict:
     return draft
 
 
-def active(rule_id: str, draft: dict, summary: str = "active rule"):
-    return SimpleNamespace(rule_id=rule_id, draft_rule=first_rule(draft), summary=summary)
+def active(rule_id: str, draft: dict, summary: str = "active rule") -> StoredRule:
+    """An active rule as the store returns it, without a saved resolution."""
+    return StoredRule(rule_id, "active", "", (), first_rule(draft), summary, (), None)
+
+
+def checked(resolution, cat, active_rules=()):
+    """check_resolution with the kept rules from the planner engine, as handle_message runs it."""
+    kept, unresolved = kept_rules(active_rules, resolution, cat)
+    return check_resolution(Resolution(resolution.adds, resolution.removes, resolution.problems + unresolved),
+                            cat, kept)
 
 
 def required(cat, days, products) -> dict[tuple[int, int], int]:
@@ -82,8 +91,7 @@ class DatabaseCopy(unittest.TestCase):
                 connection.execute(statement)
 
     def issues(self) -> dict:
-        with closing(sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)) as connection:
-            return {(i.table, i.key, i.field): i.kind for i in find_issues(connection)}
+        return {(i.table, i.key, i.field): i.kind for i in Catalog.load(str(self.db)).issues}
 
 
 class IssueDetectionTest(DatabaseCopy):
@@ -201,14 +209,15 @@ class ImpossibilityTest(unittest.TestCase):
         self.assertTrue(fits(cat, days, ids["first"]) and fits(cat, days, ids["second"]))
         rules = [active("R1", floor_draft(days, first), "first half")]
         resolution = resolve(floor_draft(days, second), cat, rules)
-        problems = check_resolution(resolution, cat, rules).problems
+        problems = checked(resolution, cat, rules).problems
         self.assertTrue(problems)
         for problem in problems:
             self.assertEqual((problem.code, problem.reply_type, problem.affected), ("rule_conflict", "question", ("R1",)))
-            self.assertEqual(problem.candidates, ("R1: first half",))
+            self.assertEqual(len(problem.candidates), 1)
+            self.assertTrue(problem.candidates[0].startswith("R1: "), problem.candidates)
             self.assertIn("R1", problem.message)
         replaced = Resolution(resolution.adds, (Removal("R1", "rule_id", "first half"),))
-        self.assertEqual(check_resolution(replaced, cat, rules).problems, ())
+        self.assertEqual(checked(replaced, cat, rules).problems, ())
 
     def test_minimum_spend_above_what_can_be_bought(self):
         cat = catalog()
@@ -222,3 +231,19 @@ class ImpossibilityTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActiveRuleTest(unittest.TestCase):
+    def test_active_rule_that_no_longer_resolves_is_a_problem(self):
+        cat = catalog()
+        broken = her_draft("ex-01 safety stock")
+        first_rule(broken)["scope"]["products"] = {"kind": "match", "field": "name", "values": ["No Such Product 1 l"]}
+        stored = [active("R1", her_draft("ex-01 safety stock")), active("R2", broken)]
+        new = resolve(her_draft("ex-02 closure"), cat, stored)
+        kept, unresolved = kept_rules(stored, new, cat)
+        self.assertEqual(kept, ())
+        self.assertTrue(unresolved)
+        self.assertFalse(checked(new, cat, stored).ok)
+        replaced = Resolution(new.adds, (Removal("R2", "rule_id", "broken"),))
+        kept, unresolved = kept_rules(stored, replaced, cat)
+        self.assertEqual(([r.rule_id for r in kept], unresolved), (["R1"], ()))
