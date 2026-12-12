@@ -1,4 +1,4 @@
-"""Step 1: candidate rule selection, input isolation, and approval boundaries."""
+"""Rule selection, input isolation, and approval boundaries."""
 
 from contextlib import closing
 from copy import deepcopy
@@ -109,7 +109,7 @@ class RuleSelectionTests(unittest.TestCase):
                                    Resolution(adds=(deepcopy(rule),)))
         self.assertEqual([r.selection_key for r in selected],
                          ["active:R1", "active:R2", f"proposed:{rule.draft_key}"])
-        self.assertEqual(len(selected), 3)  # Do not silently deduplicate business instructions.
+        self.assertEqual(len(selected), 3)
 
     def test_legacy_and_outdated_resolutions_are_kept_for_step_2(self):
         current = active_rule()

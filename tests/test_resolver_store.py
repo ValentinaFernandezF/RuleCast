@@ -118,7 +118,7 @@ class RuleStoreTest(StoreTestCase):
         with closing(sqlite3.connect(self.db)) as connection:
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertEqual({t for t in tables if t not in KIT_TABLES and t != "sqlite_sequence"},
-                         {"rulecast_rule", "rulecast_change_set"})
+                         {"rulecast_rule", "rulecast_change_set", "rulecast_store_state"})
 
 
 if __name__ == "__main__":

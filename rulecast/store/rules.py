@@ -4,6 +4,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
 import sqlite3
+from hashlib import sha256
+from uuid import uuid4
 
 from rulecast.resolver.models import ResolvedRule
 from rulecast.resolver.serialization import dump_resolved_rule, load_resolved_rule
@@ -17,6 +19,7 @@ _SCHEMA = (
     " row INTEGER PRIMARY KEY AUTOINCREMENT, rule_id TEXT UNIQUE, change_set INTEGER NOT NULL,"
     " status TEXT NOT NULL, planner_text TEXT NOT NULL, files TEXT NOT NULL, draft_rule TEXT NOT NULL,"
     " summary TEXT NOT NULL, replaces TEXT NOT NULL, replaced_by TEXT, resolved_rule TEXT)",
+    "CREATE TABLE IF NOT EXISTS rulecast_store_state (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL)",
 )
 PENDING, ACTIVE, REPLACED, REMOVED, DISCARDED, APPROVED = (
     "pending", "active", "replaced", "removed", "discarded", "approved")
@@ -56,6 +59,7 @@ class RuleStore:
             if "resolved_rule" not in columns:
                 # Preserve all old rules/statuses; the engine must refresh NULL results.
                 connection.execute("ALTER TABLE rulecast_rule ADD COLUMN resolved_rule TEXT")
+            connection.execute("INSERT OR IGNORE INTO rulecast_store_state VALUES (1, ?)", (uuid4().hex,))
 
     @contextmanager
     def _connect(self):
@@ -118,7 +122,10 @@ class RuleStore:
 
     def list_active(self) -> list[StoredRule]:
         with self._connect() as connection:
-            rows = connection.execute("SELECT * FROM rulecast_rule WHERE status = ? ORDER BY row", (ACTIVE,)).fetchall()
+            return self._list_active(connection)
+
+    def _list_active(self, connection) -> list[StoredRule]:
+        rows = connection.execute("SELECT * FROM rulecast_rule WHERE status = ? ORDER BY row", (ACTIVE,)).fetchall()
         result = []
         for row in rows:
             draft = json.loads(row["draft_rule"])
@@ -130,6 +137,32 @@ class RuleStore:
                 draft, row["summary"], tuple(json.loads(row["replaces"])), row["replaced_by"], resolved))
         return result
 
+    @staticmethod
+    def _state_token(connection) -> str:
+        return sha256("\n".join(connection.iterdump()).encode("utf-8")).hexdigest()
+
+    def resolution_snapshot(self) -> dict:
+        from rulecast.resolver import Catalog
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            return {"catalog": Catalog.capture(connection), "active_rules": self._list_active(connection),
+                    "state_token": self._state_token(connection)}
+
+    def refresh_resolutions(self, updates: dict[str, ResolvedRule], *, expected_token: str) -> None:
+        from rulecast.resolver import Catalog
+        encoded = {key: dump_resolved_rule(rule) for key, rule in updates.items()}
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if self._state_token(connection) != expected_token:
+                raise ValueError("Rule store or scenario changed; capture a new snapshot before refreshing.")
+            active = {rule.rule_id: rule for rule in self._list_active(connection)}
+            fingerprint = Catalog.from_snapshot(Catalog.capture(connection)).fingerprint()
+            for key, rule in updates.items():
+                if key not in active or rule.draft_rule != active[key].draft_rule or not rule.is_current(fingerprint):
+                    raise ValueError("A refreshed resolution must match the current active draft and catalog.")
+                connection.execute("UPDATE rulecast_rule SET resolved_rule = ?, summary = ? WHERE rule_id = ?",
+                                   (encoded[key], rule.summary, key))
+
     def reset(self) -> None:
         """Empty the store; ids restart at R1. Restoring the kit data is the server's job."""
         with self._connect() as connection:
@@ -137,3 +170,4 @@ class RuleStore:
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
             for statement in _SCHEMA:
                 connection.execute(statement)
+            connection.execute("UPDATE rulecast_store_state SET epoch = ? WHERE id = 1", (uuid4().hex,))

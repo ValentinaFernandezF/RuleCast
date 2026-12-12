@@ -49,32 +49,44 @@ class Catalog:
         return sha256(encoded.encode("utf-8")).hexdigest()
 
     @classmethod
+    def capture(cls, connection) -> dict:
+        names = ("Settings", "Product", "Supplier", "Warehouse", "Supplier_Product", "Forecast", "Retailer",
+                 "Stock", "Purchase_Order")
+        return {name: [dict(row) for row in connection.execute(f"SELECT * FROM {name}")]
+                for name in names}
+
+    @classmethod
+    def from_snapshot(cls, snapshot: dict) -> "Catalog":
+        from copy import deepcopy
+        rows = deepcopy(snapshot)
+        weeks = tuple(range(1, rows["Settings"][0]["PlanningWeeks"] + 1))
+        products = {r["Id"]: {"name": r["Name"], "category": r["Category"],
+                              "sku": r["SKU"], "shelf_life_days": r["ShelfLifeDays"]}
+                    for r in rows["Product"]}
+        suppliers = {r["Id"]: {"name": r["Name"], "country": r["Country"]} for r in rows["Supplier"]}
+        warehouses = {r["Id"]: {"name": r["Name"], "capacity": r["Capacity"]} for r in rows["Warehouse"]}
+        lanes = {(r["SupplierId"], r["ProductId"]): {"price": r["Price"],
+                  "lead_time_weeks": r["LeadTimeWeeks"], "min_order_quantity": r["MinOrderQuantity"]}
+                 for r in rows["Supplier_Product"] if r["LeadTimeWeeks"] is not None}
+        skipped = tuple(sorted((r["SupplierId"], r["ProductId"]) for r in rows["Supplier_Product"]
+                               if r["LeadTimeWeeks"] is None))
+        demand = {(p, w): 0 for p in products for w in warehouses}
+        retailers = {r["Id"]: r["WarehouseId"] for r in rows["Retailer"]}
+        for row in rows["Forecast"]:
+            if row["Week"] in weeks:
+                demand[row["ProductId"], retailers[row["RetailerId"]]] += row["Quantity"]
+        first = {}
+        for product in products:
+            leads = [lane["lead_time_weeks"] for (_, p), lane in lanes.items() if p == product]
+            first[product] = 1 + min(leads) if leads else None
+        return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first)
+
+    @classmethod
     def load(cls, database_path: str) -> "Catalog":
-        data = planner.load_data(str(database_path))
         connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
+        connection.row_factory = sqlite3.Row
         try:
-            extra = {row[0]: (row[1], row[2]) for row in connection.execute(
-                "SELECT Id, SKU, ShelfLifeDays FROM Product")}
+            connection.execute("BEGIN")
+            return cls.from_snapshot(cls.capture(connection))
         finally:
             connection.close()
-        products = {
-            pid: {"name": row["name"], "category": row["category"],
-                  "sku": extra[pid][0], "shelf_life_days": extra[pid][1]}
-            for pid, row in data.products.items()
-        }
-        suppliers = {sid: {"name": row["name"], "country": row["country"]} for sid, row in data.suppliers.items()}
-        warehouses = {wid: {"name": row["name"], "capacity": row["capacity"]} for wid, row in data.warehouses.items()}
-        demand_13 = {
-            (pid, wid): sum(data.demand.get((pid, wid, week), 0) for week in data.weeks)
-            for pid in products for wid in warehouses
-        }
-        first_arrival = {}
-        for pid in products:
-            leads = [lane["lead_time_weeks"] for (_, lane_pid), lane in data.lanes.items() if lane_pid == pid]
-            first_arrival[pid] = 1 + min(leads) if leads else None
-        return cls(
-            weeks=tuple(data.weeks), products=products, suppliers=suppliers, warehouses=warehouses,
-            lanes=dict(data.lanes),
-            skipped_lanes=tuple(sorted((lane["SupplierId"], lane["ProductId"]) for lane in data.skipped_lanes)),
-            demand_13=demand_13, first_arrival=first_arrival,
-        )

@@ -1,21 +1,16 @@
-"""Step 1: select rules for a candidate without approving or solving anything.
-
-The caller supplies active rules and a captured snapshot. Database reads,
-snapshot consistency, resolution refresh, compilation, and solving belong to
-later integration steps. This module performs no database or network calls.
-"""
+"""Select business rules for a candidate calculation."""
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Literal
 
 from rulecast.resolver.models import Removal, Resolution, ResolvedRule
 from rulecast.store.rules import ACTIVE, StoredRule
+from rulecast.resolver import Catalog, resolve_rule
+from rulecast.resolver.models import Problem
 
 
 class RuleSelectionError(ValueError):
-    """The supplied rules/change cannot safely describe a candidate rule set."""
-
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
@@ -23,8 +18,6 @@ class RuleSelectionError(ValueError):
 
 @dataclass(frozen=True)
 class SelectedRule:
-    """One detached rule; proposed additions have no permanent Rule Store ID yet."""
-
     rule_id: str | None
     origin: Literal["active", "proposed"]
     draft_rule: dict
@@ -33,7 +26,6 @@ class SelectedRule:
 
     @property
     def selection_key(self) -> str:
-        """Namespaced keys avoid collisions between separate messages' draft keys."""
         if self.origin == "active":
             return f"active:{self.rule_id}"
         return f"proposed:{self.draft_rule['draft_key']}"
@@ -41,16 +33,55 @@ class SelectedRule:
 
 @dataclass(frozen=True)
 class CandidatePreparation:
-    """Step-1 output, NOT a purchase plan or a claim of planning feasibility.
-
-    Snapshot and rules are copied from the caller. Nested dictionaries remain
-    normal Python data; mutating this result does not mutate the caller's data.
-    """
+    """Captured inputs and selected rules, without purchase orders."""
 
     snapshot: object
     rules: tuple[SelectedRule, ...]
     removed_rule_ids: tuple[str, ...]
-    stage: Literal["rules_selected"] = field(default="rules_selected", init=False)
+    stage: Literal["rules_selected", "rules_resolved"] = field(default="rules_selected", kw_only=True)
+    problems: tuple[Problem, ...] = ()
+    refreshes: dict[str, ResolvedRule] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ResolutionPreparation:
+    rules: tuple[SelectedRule, ...]
+    problems: tuple[Problem, ...]
+    refreshes: dict[str, ResolvedRule]
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def prepare_resolved_rules(selected_rules: Iterable[SelectedRule], catalog: Catalog) -> ResolutionPreparation:
+    fingerprint = catalog.fingerprint()
+    prepared, problems, refreshes = [], [], {}
+    keys = set()
+    for selected in deepcopy(tuple(selected_rules)):
+        if not isinstance(selected, SelectedRule) or selected.selection_key in keys:
+            raise RuleSelectionError("invalid_selection", "Supply selected rules with unique selection keys.")
+        keys.add(selected.selection_key)
+        _validate_rule(selected.draft_rule, selected.summary, selected.resolved_rule, selected.selection_key)
+        resolved = selected.resolved_rule
+        if resolved is None or not resolved.is_current(fingerprint):
+            refreshed, issues = resolve_rule(selected.draft_rule, catalog, catalog_fingerprint=fingerprint)
+            if issues:
+                problems.extend(issues)
+                continue
+            if (resolved is not None and selected.origin == "active"
+                    and refreshed.scope_ids != resolved.scope_ids):
+                problems.append(Problem("scope_changed", "question",
+                                        f"The selected entities of rule {selected.rule_id} changed. Confirm its scope.",
+                                        selected.draft_rule["draft_key"]))
+                continue
+            resolved = refreshed
+            if selected.origin == "active":
+                refreshes[selected.rule_id] = resolved
+        prepared.append(replace(selected, resolved_rule=resolved, summary=resolved.summary))
+    if problems:
+        return ResolutionPreparation((), tuple(problems), {})
+    return ResolutionPreparation(tuple(prepared), (), refreshes)
 
 
 def _validate_rule(draft: dict, summary: str, resolved: ResolvedRule | None, label: str) -> None:
@@ -113,13 +144,7 @@ def _validate_change(change: Resolution | None, active: dict[str, StoredRule]) -
 def select_rule_set(
     active_rules: Iterable[StoredRule], proposed_change: Resolution | None = None,
 ) -> tuple[SelectedRule, ...]:
-    """Active minus explicit removals, plus additions; preserve input order.
-
-    Existing draft keys may repeat across different approved messages. Only
-    proposed additions must have unique draft keys within this one proposal.
-    Legacy or outdated saved resolutions are retained for Step 2 to refresh.
-    No rule is dropped merely because another one looks redundant or stricter.
-    """
+    """Return detached active rules minus removals, followed by proposed additions."""
     active = _active_by_id(tuple(active_rules))
     removed = set(_validate_change(proposed_change, active))
     selected = [SelectedRule(rule.rule_id, "active", rule.draft_rule, rule.summary, rule.resolved_rule)
@@ -133,18 +158,21 @@ def select_rule_set(
 def calculate_candidate(
     snapshot: object, active_rules: Iterable[StoredRule], proposed_change: Resolution | None = None,
 ) -> CandidatePreparation:
-    """Prepare Step 1 only; there are intentionally no orders or feasibility flag.
-
-    Snapshot is opaque at this stage: its loader/schema is future work. The
-    caller must capture it and the active rules consistently. This function
-    detaches it, but cannot independently detect a database reset or data change.
-    """
+    """Copy the supplied snapshot and select rules; the caller owns snapshot consistency."""
     if snapshot is None:
         raise RuleSelectionError("missing_snapshot", "Supply the captured data for this calculation.")
+    active_rules = tuple(active_rules)
+    if (isinstance(snapshot, dict) and "active_rules" in snapshot
+            and tuple(snapshot["active_rules"]) != active_rules):
+        raise RuleSelectionError("snapshot_mismatch", "Use the active rules captured in the supplied snapshot.")
     rules = select_rule_set(active_rules, proposed_change)
     try:
         captured_snapshot = deepcopy(snapshot)
     except (TypeError, ValueError) as error:
         raise RuleSelectionError("invalid_snapshot", "Supply copyable snapshot data, not a live resource.") from error
     removed_ids = tuple(removal.rule_id for removal in proposed_change.removes) if proposed_change else ()
+    if isinstance(captured_snapshot, dict) and "catalog" in captured_snapshot:
+        prepared = prepare_resolved_rules(rules, Catalog.from_snapshot(captured_snapshot["catalog"]))
+        return CandidatePreparation(captured_snapshot, prepared.rules, removed_ids, stage="rules_resolved",
+                                    problems=prepared.problems, refreshes=prepared.refreshes)
     return CandidatePreparation(captured_snapshot, rules, removed_ids)
