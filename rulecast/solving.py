@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import threading
 from time import perf_counter
 
 from ortools.sat.python import cp_model
@@ -18,6 +19,7 @@ CONFLICT_BUDGET_SECONDS = 90.0  # all runs of one conflict search together
 BASIC_PLAN_SECONDS = 90.0
 SOLVE_WORK = 120.0  # deterministic time of a solve with rules (the kit's default is 60)
 SOLVE_SECONDS = 110.0  # wall-clock cap of that solve: model call + solve + conflict search stay under 300 s
+STALL_SECONDS = 30.0  # stop that solve early when no better plan was found for this long
 
 
 def _plan(result: dict, data, orders_check: dict, text: str = "") -> dict:
@@ -88,10 +90,25 @@ def _checker_rules(rules) -> list[dict]:
              "checks": [c for c in rule.resolved_rule.checks if c["type"] != "data_change"]} for rule in rules]
 
 
+def _changes(database_path, candidate) -> dict:
+    return data_changes(planner.load_data(str(database_path)), candidate.prepared_data)
+
+
 def verify(database_path, candidate, orders: list) -> dict:
     """checker.check_plan on the effective data with every kept and new rule."""
-    changes = data_changes(planner.load_data(str(database_path)), candidate.prepared_data)
-    return checker.check_plan(checker.load_data(str(database_path)), orders, _checker_rules(candidate.rules), changes)
+    return checker.check_plan(checker.load_data(str(database_path)), orders, _checker_rules(candidate.rules),
+                              _changes(database_path, candidate))
+
+
+def _unchanged(candidate, database_path, orders: list) -> dict | None:
+    """The plan in force, if a new solve cannot be cheaper: rules are only added (none removed or replaced), the data
+    is unchanged, and that plan already passes the plan check with every kept and new rule (docs/MESSAGE.md §6)."""
+    if candidate.removed_rule_ids or _changes(database_path, candidate):
+        return None
+    verified = verify(database_path, candidate, orders)
+    if verified["basic_violations"] or not all(rule["obeyed"] for rule in verified["rules"].values()):
+        return None
+    return _plan({"orders": orders, "status": "UNCHANGED", "seconds": 0.0}, candidate.prepared_data, verified)
 
 
 def _feasible(candidate, rules) -> str:
@@ -134,16 +151,47 @@ def _hint(model, orders: list) -> None:
         model.cp_model.add_hint(model.line_ordered[key], known.get(key, 0) > 0)
 
 
+class _StallStop(cp_model.CpSolverSolutionCallback):
+    """Stops the search when no better plan came for STALL_SECONDS; before the first plan only the caps apply."""
+
+    def __init__(self):
+        super().__init__()
+        self.last = None  # perf_counter() of the last better plan
+        self.done = threading.Event()
+
+    def on_solution_callback(self) -> None:
+        self.last = perf_counter()
+
+    def watch(self) -> None:
+        while not self.done.wait(1.0):
+            if self.last is not None and perf_counter() - self.last > STALL_SECONDS:
+                self.stop_search()
+                return
+
+
+def _solve(model) -> dict:
+    stall = _StallStop()
+    watcher = threading.Thread(target=stall.watch, daemon=True)
+    watcher.start()
+    try:
+        return planner.solve_with_status(model, SOLVE_WORK, wall_time_limit=SOLVE_SECONDS, solution_callback=stall)
+    finally:
+        stall.done.set()
+        watcher.join()
+
+
 def solve_candidate(candidate, database_path, hint: list | None = None) -> tuple[tuple[Problem, ...], dict | None]:
-    """(problems, plan) for a proposal: compile, solve (from hint's orders, if given), verify; a plan is returned
-    only without problems."""
+    """(problems, plan) for a proposal: compile, keep the plan in force (hint) if it stays the best, else solve from
+    it and verify; a plan is returned only without problems."""
     try:
         model = build_candidate_model(candidate)
     except RuleCompilationError as error:
         return (Problem("unsupported_rule", DECLINE, f"I cannot apply this kind of rule yet: {error}"),), None
     if hint:
+        if kept := _unchanged(candidate, database_path, hint):
+            return (), kept
         _hint(model, hint)
-    result = planner.solve_with_status(model, SOLVE_WORK, wall_time_limit=SOLVE_SECONDS)
+    result = _solve(model)
     if result["status"] == "INFEASIBLE":
         return _conflict(candidate), None
     if result["status"] == "MODEL_INVALID":

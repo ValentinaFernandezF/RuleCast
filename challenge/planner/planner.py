@@ -221,7 +221,8 @@ def solve(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: fl
     return result if "orders" in result else None
 
 
-def solve_with_status(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: float | None = None) -> dict:
+def solve_with_status(model: Model, deterministic_time: float = 60.0, *, wall_time_limit: float | None = None,
+                      solution_callback: cp_model.CpSolverSolutionCallback | None = None) -> dict:
     """Optimize with fixed search settings and retain the status even without a solution."""
     model.cp_model.minimize(sum(model.cost_terms))
     solver = cp_model.CpSolver()
@@ -231,7 +232,7 @@ def solve_with_status(model: Model, deterministic_time: float = 60.0, *, wall_ti
     solver.parameters.max_deterministic_time = deterministic_time
     if wall_time_limit is not None:
         solver.parameters.max_time_in_seconds = wall_time_limit
-    status = solver.solve(model.cp_model)
+    status = solver.solve(model.cp_model, solution_callback)
     result = {"status": solver.status_name(status), "seconds": round(solver.wall_time, 1)}
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return result
