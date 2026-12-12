@@ -5,12 +5,79 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+import statistics
 import sys
 
 _PLANNER_DIR = Path(__file__).resolve().parents[2] / "challenge" / "planner"
 if str(_PLANNER_DIR) not in sys.path:
     sys.path.insert(0, str(_PLANNER_DIR))
 import planner  # noqa: E402
+
+PRICE_OUTLIER_FACTOR = 10
+_KEYS = {"Product": ("Id",), "Supplier": ("Id",), "Supplier_Product": ("SupplierId", "ProductId"),
+         "Warehouse": ("Id",)}
+_POSITIVE = {"Supplier_Product": ("Price", "LeadTimeWeeks", "MinOrderQuantity"), "Warehouse": ("Capacity",),
+             "Product": ("ShelfLifeDays",)}
+_CODED_TEXT = {"Supplier": ("Country",)}
+MISSING, IMPLAUSIBLE = "missing", "implausible"
+
+
+@dataclass(frozen=True)
+class DataIssue:
+    table: str
+    key: tuple[int, ...]
+    field: str
+    value: object
+    kind: str
+    reason: str
+
+
+def _rows(connection, table: str) -> list[dict]:
+    cursor = connection.execute(f"SELECT * FROM {table}")
+    names = [d[0] for d in cursor.description]
+    return [dict(zip(names, row)) for row in cursor]
+
+
+def find_issues(connection) -> tuple[DataIssue, ...]:
+    """Missing and implausible values, by generic rules per kind of field (docs/RESOLVER.md, Checks)."""
+    issues, tables = [], {table: _rows(connection, table) for table in _KEYS}
+    for table, rows in tables.items():
+        key = _KEYS[table]
+        for row in rows:
+            ids = tuple(row[k] for k in key)
+            for field, value in row.items():
+                if value is None:
+                    issues.append(DataIssue(table, ids, field, None, MISSING, f"{field} is missing"))
+                elif field in _POSITIVE.get(table, ()) and value <= 0:
+                    issues.append(DataIssue(table, ids, field, value, IMPLAUSIBLE, f"{field} is not positive"))
+        for field in _CODED_TEXT.get(table, ()):
+            values = [row[field] for row in rows if row[field] is not None]
+            names = [v for v in values if len(v) > 3]
+            if len(names) * 2 > len(values):
+                issues += [DataIssue(table, tuple(row[k] for k in key), field, row[field], IMPLAUSIBLE,
+                                     f"{field} '{row[field]}' looks like a code, the other values are full names")
+                           for row in rows if row[field] is not None and len(row[field]) <= 3]
+    issues += _price_outliers(tables["Supplier_Product"], {r["Id"]: r["Category"] for r in tables["Product"]})
+    return tuple(issues)
+
+
+def _price_outliers(lanes: list[dict], category: dict[int, str]) -> list[DataIssue]:
+    priced = [lane for lane in lanes if lane["Price"] is not None and lane["Price"] > 0]
+    issues = []
+    for lane in priced:
+        others = [o["Price"] for o in priced if o["ProductId"] == lane["ProductId"] and o is not lane]
+        if others:
+            reference, against = min(others), "the lowest other price of the product"
+        else:
+            reference = statistics.median(o["Price"] for o in priced
+                                          if category[o["ProductId"]] == category[lane["ProductId"]])
+            against = "the median price of its category"
+        if lane["Price"] >= PRICE_OUTLIER_FACTOR * reference:
+            issues.append(DataIssue("Supplier_Product", (lane["SupplierId"], lane["ProductId"]), "Price",
+                                    lane["Price"], IMPLAUSIBLE,
+                                    f"Price {lane['Price']} is {lane['Price'] / reference:.0f} times {against} "
+                                    f"({reference})"))
+    return issues
 
 
 @dataclass(frozen=True)
@@ -23,6 +90,10 @@ class Catalog:
     skipped_lanes: tuple[tuple[int, int], ...]
     demand_13: dict[tuple[int, int], int]
     first_arrival: dict[int, int | None]
+    issues: tuple[DataIssue, ...] = ()
+
+    def issues_of(self, table: str, field: str) -> dict[tuple[int, ...], DataIssue]:
+        return {issue.key: issue for issue in self.issues if issue.table == table and issue.field == field}
 
     @property
     def last_week(self) -> int:
@@ -55,6 +126,7 @@ class Catalog:
         try:
             extra = {row[0]: (row[1], row[2]) for row in connection.execute(
                 "SELECT Id, SKU, ShelfLifeDays FROM Product")}
+            issues = find_issues(connection)
         finally:
             connection.close()
         products = {
@@ -76,5 +148,5 @@ class Catalog:
             weeks=tuple(data.weeks), products=products, suppliers=suppliers, warehouses=warehouses,
             lanes=dict(data.lanes),
             skipped_lanes=tuple(sorted((lane["SupplierId"], lane["ProductId"]) for lane in data.skipped_lanes)),
-            demand_13=demand_13, first_arrival=first_arrival,
+            demand_13=demand_13, first_arrival=first_arrival, issues=issues,
         )
