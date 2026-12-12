@@ -14,6 +14,10 @@ REPLY_TYPES = {
     "no_effect_in_weeks": QUESTION,
     "target_not_found": QUESTION,
     "target_ambiguous": QUESTION,
+    "data_missing": DATA_GAP,
+    "data_implausible": DATA_GAP,
+    "impossible_rule": DECLINE,
+    "rule_conflict": QUESTION,
 }
 
 
@@ -28,6 +32,7 @@ class Problem:
     value: object = None
     candidates: tuple[str, ...] = ()
     source_refs: tuple[str, ...] = ()
+    affected: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

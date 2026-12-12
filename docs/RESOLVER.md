@@ -136,6 +136,9 @@ Later levels add rows to the family table in `families.py`. The other parts stay
 | `invalid_draft` | question | The draft is inconsistent (empty, duplicate names, bad number, unknown evidence). |
 | `model_unresolved` | question, `data_gap` (missing information) or decline (no question possible) | The model marked something as unclear. |
 | `unsupported_rule` | decline | A kind of rule not built yet: stated data values, data changes, soft rules, other families. |
+| `data_missing` / `data_implausible` | data_gap | (checks, §10) The new rule needs a value that is missing or looks wrong in the data. |
+| `impossible_rule` | decline | (checks, §10) The new rule cannot hold in any plan, e.g. more stock than the warehouse holds. |
+| `rule_conflict` | question | (checks, §10) The new rule fits alone, but not together with active rules; names those rules. |
 
 ## 7. Rule store (`rulecast/store/rules.py`)
 
@@ -154,13 +157,13 @@ Later levels add rows to the family table in `families.py`. The other parts stay
 ## 8. How to use it
 
 ```python
-from rulecast.resolver import Catalog, resolve, resolve_rule
+from rulecast.resolver import Catalog, check_resolution, resolve, resolve_rule
 from rulecast.store import RuleStore
 
 catalog = Catalog.load(DB_PATH)                 # once, at start-up
 store = RuleStore(DB_PATH)
 
-resolution = resolve(draft, catalog, store.list_active())
+resolution = check_resolution(resolve(draft, catalog, store.list_active()), catalog, store.list_active())
 if resolution.ok:
     store.add_pending(resolution, planner_text)      # reply "proposal" with the summaries
 else:
@@ -282,3 +285,37 @@ If the model had written `"olive oil 500ml"` (missing space), the resolver does 
 ```
 
 The reply step turns this into a `question` to the planner that names the product.
+
+## 10. Checks (`rulecast/resolver/checks.py`)
+
+`check_resolution(resolution, catalog, active_rules)` runs after `resolve()` and before anything is saved. It re-resolves the active rules (minus the ones the message replaces or removes), checks the **new** rules only, and returns a new `Resolution` with its problems appended. It collects every problem and never stops at the first. Like the resolver, it never calls the model and never writes. The full design is in `docs/CHECKS_AND_REPLY_PLAN.md`, Part A.
+
+### 10.1 Data issues (`Catalog.issues`)
+
+`Catalog.load()` scans `Product`, `Supplier`, `Supplier_Product` and `Warehouse` once with its own read-only query (`find_issues`). The lane that the kit planner skips is included. The rules are generic, never a list of known ids:
+
+| Rule | Kind |
+|---|---|
+| a NULL in any column | `missing` |
+| price, lead time, MOQ, capacity or shelf life ≤ 0 | `implausible` |
+| a lane price ≥ `PRICE_OUTLIER_FACTOR` (10) × the lowest other price of the product; for a product with one supplier, ≥ 10 × the median price of its category | `implausible` |
+| a country that is a short code (≤ 3 characters) while most values are full names | `implausible` |
+
+On the kit data this finds exactly: Mekoralis country missing, Siamelle country `'TH'`, Wiszelka × Body Lotion lead time missing, Castorella × Surface Cleaner price 195.0, Kitchen Roll shelf life 0. Note: the kit schema already forbids a NULL price, MOQ, capacity or shelf life (`NOT NULL`) and a price, lead time, MOQ or capacity ≤ 0 (`CHECK`). Only a NULL country or lead time and a shelf life ≤ 0 can occur in a valid copy of the kit database. The other rules guard against other data and are tested on a copy without those constraints.
+
+### 10.2 Data gaps: only what the new rule needs
+
+An issue counts only if the rule's checks read that value for the ids the rule resolved (README "Imperfect Data": a gap that no rule needs does not stop the plan).
+
+| Family | Data gap when | No gap |
+|---|---|---|
+| `stock_floor` | a selected product has **no** lane with a lead time (`data_missing`, names product, suppliers and "lead time"); a selected warehouse has a capacity issue | a product with one lane without a lead time and another with one: the start week comes from the other lane, and `applied_defaults` says so |
+| `line_cap` | the rule names exactly one supplier and one product, that lane has no lead time, and the cap is above 0 | a closure (cap 0), or a group of lanes: a lane without a lead time cannot be ordered anyway |
+| `spend_cap` | a **minimum** spend (`>=`) whose scope contains a lane with a price issue; any spend rule over a missing price | a maximum spend: the solver avoids an expensive lane by itself |
+
+### 10.3 Impossibility and conflicts without the solver
+
+- **Stock floors vs capacity.** Per warehouse and week, the units needed are the sum over products of the largest floor per (product, warehouse, week). If the new rules alone need more than the capacity → `impossible_rule`. If they fit alone but not with the active floors → `rule_conflict`, naming the active rules that raise a floor in that week (`candidates` = "R1: summary", `affected` = rule ids). Floors are end-of-week stock, and capacity limits end-of-week stock, so this is a proof, not a guess.
+- **Largest days that fit.** For one new rule in days or weeks of stock, the problem's `value["largest_days"]` is the largest whole number of days that would still fit, found by a binary search with the same formula. The reply text can offer it.
+- **Minimum spend above what can be bought.** A `>=` spend larger than Σ (planner's largest order line × price) over the lanes, warehouses and order weeks in scope → `impossible_rule`. The largest line is the planner's own bound `ceil(22 × average weekly demand) + MOQ`.
+- **Later:** the solver conflict check with one on/off literal per rule (plan §A.3), once the compiler exists.

@@ -61,7 +61,9 @@ def _stock_floor(rule: dict, ids: dict, weeks: tuple, ctx: Context):
     items, starts, no_effect = [], {}, []
     for product in sorted(ids["products"]):
         first = catalog.first_arrival[product]
-        product_weeks = [w for w in weeks if first is not None and w >= first]
+        if first is None:  # no lane with a lead time: a data gap, reported by checks.py
+            continue
+        product_weeks = [w for w in weeks if w >= first]
         if not product_weeks:
             no_effect.append(product)
             continue
@@ -77,12 +79,15 @@ def _stock_floor(rule: dict, ids: dict, weeks: tuple, ctx: Context):
                  f"a new order can arrive only later ({arrivals}).",
                  "time.selection", entity={"type": "product", "name": names}, value=format_weeks(weeks))
         return None
-    defaults = ("Safety stock applies from the first week a new order can arrive: " + "; ".join(
-        f"week {week} for {', '.join(names)}" for week, names in sorted(starts.items())) + ".",)
+    defaults = ["Safety stock applies from the first week a new order can arrive: " + "; ".join(
+        f"week {week} for {', '.join(names)}" for week, names in sorted(starts.items())) + "."] if starts else []
+    defaults += [f"{catalog.suppliers[s]['name']} x {catalog.products[p]['name']} has no lead time, so the first week "
+                 "comes from the other suppliers." for s, p in catalog.skipped_lanes
+                 if p in ids["products"] and catalog.first_arrival[p] is not None]
     summary = (f"{describe(rule['scope']['products'], 'products')}: at least {describe_amount(amount)} "
                f"at the end of each week in {describe(rule['scope']['warehouses'], 'warehouses')}"
                + _period(rule).format(weeks=format_weeks(weeks)) + ".")
-    return ({"type": "end_stock_min", "items": items},), defaults, summary
+    return ({"type": "end_stock_min", "items": items},), tuple(defaults), summary
 
 
 def _unless_threshold(rule: dict, ctx: Context):
@@ -116,7 +121,7 @@ def _line_cap(rule: dict, ids: dict, weeks: tuple, ctx: Context):
         return None
     lanes = sorted((s, p) for s, p in catalog.lanes if s in ids["suppliers"] and p in ids["products"])
     skipped = [(s, p) for s, p in catalog.skipped_lanes if s in ids["suppliers"] and p in ids["products"]]
-    if not lanes:
+    if not lanes and not skipped:
         ctx.fail("empty_scope", f"{describe(rule['scope']['suppliers'], 'suppliers')} delivers none of "
                                 f"{describe(rule['scope']['products'], 'products')}.", "scope")
         return None
