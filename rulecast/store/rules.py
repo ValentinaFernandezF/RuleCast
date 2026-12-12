@@ -145,8 +145,14 @@ class RuleStore:
         from rulecast.resolver import Catalog
         with self._connect() as connection:
             connection.execute("BEGIN")
+            tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            facts = []
+            if "rulecast_conversation_state" in tables:
+                row = connection.execute("SELECT context_json FROM rulecast_conversation_state WHERE id = 1").fetchone()
+                if row:
+                    facts = json.loads(row[0]).get("confirmed_facts", [])
             return {"catalog": Catalog.capture(connection), "active_rules": self._list_active(connection),
-                    "state_token": self._state_token(connection)}
+                    "state_token": self._state_token(connection), "confirmed_facts": facts}
 
     def refresh_resolutions(self, updates: dict[str, ResolvedRule], *, expected_token: str) -> None:
         from rulecast.resolver import Catalog
@@ -156,7 +162,16 @@ class RuleStore:
             if self._state_token(connection) != expected_token:
                 raise ValueError("Rule store or scenario changed; capture a new snapshot before refreshing.")
             active = {rule.rule_id: rule for rule in self._list_active(connection)}
-            fingerprint = Catalog.from_snapshot(Catalog.capture(connection)).fingerprint()
+            from rulecast.planning.data import prepare_data
+            facts = []
+            tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "rulecast_conversation_state" in tables:
+                row = connection.execute("SELECT context_json FROM rulecast_conversation_state WHERE id = 1").fetchone()
+                if row:
+                    facts = json.loads(row[0]).get("confirmed_facts", [])
+            fingerprint = prepare_data({"catalog": Catalog.capture(connection)},
+                                       [r.resolved_rule for r in active.values() if r.resolved_rule is not None],
+                                       facts).catalog.fingerprint()
             for key, rule in updates.items():
                 if key not in active or rule.draft_rule != active[key].draft_rule or not rule.is_current(fingerprint):
                     raise ValueError("A refreshed resolution must match the current active draft and catalog.")

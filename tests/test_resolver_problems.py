@@ -117,15 +117,14 @@ class ProblemsTest(unittest.TestCase):
         (problem,) = self.problems(draft)
         self.assertEqual((problem.code, problem.reply_type), ("model_unresolved", "decline"))
 
-    def test_data_facts_and_data_changes_are_unsupported(self):
+    def test_incomplete_lane_facts_are_rejected_and_capacity_changes_are_supported(self):
         draft = her_draft("ex-01 safety stock")
         draft["data_facts"] = [{"entities": [{"entity_type": "supplier", "name": "Mekoralis Trading"}],
-                                "field": "supplier.country", "value": "Vietnam", "scope": "current_case",
+                                "field": "lane.price", "value": 1.5, "scope": "current_case",
                                 "source_refs": ["planner_message"]}]
         (problem,) = self.problems(draft)
-        self.assertEqual((problem.code, problem.reply_type), ("unsupported_rule", "decline"))
-        (problem,) = self.problems(her_draft("ex-15 capacity overlay"))
-        self.assertEqual((problem.code, problem.reply_type), ("unsupported_rule", "decline"))
+        self.assertEqual((problem.code, problem.reply_type), ("invalid_draft", "question"))
+        self.assertTrue(resolve(her_draft("ex-15 capacity overlay"), catalog()).ok)
 
     def test_empty_draft_and_duplicate_keys(self):
         (problem,) = self.problems({"schema_version": "1.0", "operations": [], "data_facts": [], "unresolved": []})

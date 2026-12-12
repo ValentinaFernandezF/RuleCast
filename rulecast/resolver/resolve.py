@@ -37,9 +37,13 @@ def check_draft(draft: dict, ctx: Context, evidence_ids=None) -> None:
             ctx.fail("invalid_draft", f"I did not understand the message: it refers to unknown evidence '{ref}'.",
                      "source_refs", value=ref)
     for index, fact in enumerate(facts):
-        ctx.fail("unsupported_rule", f"I cannot use a stated data value yet ({fact['field']} = {fact['value']}).",
-                 f"data_facts[{index}]", value=fact["value"],
-                 entity=dict(fact["entities"][0]) if fact["entities"] else None)
+        from .data_changes import resolve_fact
+        try:
+            resolve_fact(fact, ctx.catalog)
+        except ValueError as error:
+            ctx.fail("invalid_draft", str(error), f"data_facts[{index}]")
+        if evidence_ids is not None and set(fact.get("source_refs", ())) - set(evidence_ids):
+            ctx.fail("invalid_draft", "Unknown fact evidence reference.", "source_refs")
     for index, item in enumerate(unresolved):
         if item["question"] is None:
             reply = DECLINE
@@ -119,6 +123,9 @@ def _rule_problems(rule: dict, ctx: Context) -> bool:
 
 def resolve_rule(rule: dict, catalog, *, catalog_fingerprint: str | None = None) -> tuple[ResolvedRule | None, tuple]:
     """Resolve a new draft, or refresh a stored rule with outdated resolution inputs."""
+    if rule.get("kind") == "data_change":
+        from .data_changes import resolve_data_change
+        return resolve_data_change(rule, catalog, catalog_fingerprint or catalog.fingerprint())
     ctx = Context(catalog, rule.get("draft_key"), tuple(rule.get("source_refs", ())))
     if _rule_problems(rule, ctx):
         return None, tuple(ctx.problems)
@@ -163,4 +170,4 @@ def resolve(draft: dict, catalog, active_rules=(), evidence_ids=None) -> Resolut
             if resolved is not None:
                 adds.append(resolved)
     unique_removes = tuple({r.rule_id: r for r in removes}.values())
-    return Resolution(tuple(adds), unique_removes, tuple(problems))
+    return Resolution(tuple(adds), unique_removes, tuple(problems), tuple(draft["data_facts"]) if not problems else ())

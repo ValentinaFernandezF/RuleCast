@@ -50,7 +50,7 @@ class ResolutionReuseTests(unittest.TestCase):
         before = self.store.list_active()[0]
         self.change_demand()
         snapshot, result = self.prepare()
-        self.assertEqual(result.stage, "rules_resolved")
+        self.assertEqual(result.stage, "data_prepared")
         self.assertEqual(result.problems, ())
         self.assertNotEqual(result.rules[0].resolved_rule.checks, before.resolved_rule.checks)
         self.assertEqual(self.store.list_active()[0], before)

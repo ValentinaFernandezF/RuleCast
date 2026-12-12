@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 
 QUESTION, DATA_GAP, DECLINE = "question", "data_gap", "decline"
 # Bump when resolution semantics or the meaning of catalog fingerprint inputs change.
-RESOLVER_VERSION = 1
+RESOLVER_VERSION = 2
 
 REPLY_TYPES = {
     "invalid_draft": QUESTION,
@@ -65,6 +65,7 @@ class Resolution:
     adds: tuple[ResolvedRule, ...] = ()
     removes: tuple[Removal, ...] = ()
     problems: tuple[Problem, ...] = ()
+    confirmed_facts: tuple[dict, ...] = ()
 
     @property
     def ok(self) -> bool:

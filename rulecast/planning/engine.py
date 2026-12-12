@@ -38,9 +38,10 @@ class CandidatePreparation:
     snapshot: object
     rules: tuple[SelectedRule, ...]
     removed_rule_ids: tuple[str, ...]
-    stage: Literal["rules_selected", "rules_resolved"] = field(default="rules_selected", kw_only=True)
+    stage: Literal["rules_selected", "rules_resolved", "data_prepared"] = field(default="rules_selected", kw_only=True)
     problems: tuple[Problem, ...] = ()
     refreshes: dict[str, ResolvedRule] = field(default_factory=dict)
+    prepared_data: object = None
 
 
 @dataclass(frozen=True)
@@ -117,7 +118,7 @@ def _validate_change(change: Resolution | None, active: dict[str, StoredRule]) -
         raise RuleSelectionError("invalid_proposal", "Supply a resolver Resolution as the proposed change.")
     if change.problems:
         raise RuleSelectionError("unresolved_proposal", "The proposed change still has unresolved problems.")
-    if not change.adds and not change.removes:
+    if not change.adds and not change.removes and not change.confirmed_facts:
         raise RuleSelectionError("empty_proposal", "A proposed change needs additions or removals.")
 
     removed = []
@@ -172,7 +173,23 @@ def calculate_candidate(
         raise RuleSelectionError("invalid_snapshot", "Supply copyable snapshot data, not a live resource.") from error
     removed_ids = tuple(removal.rule_id for removal in proposed_change.removes) if proposed_change else ()
     if isinstance(captured_snapshot, dict) and "catalog" in captured_snapshot:
-        prepared = prepare_resolved_rules(rules, Catalog.from_snapshot(captured_snapshot["catalog"]))
-        return CandidatePreparation(captured_snapshot, prepared.rules, removed_ids, stage="rules_resolved",
-                                    problems=prepared.problems, refreshes=prepared.refreshes)
+        if proposed_change and proposed_change.confirmed_facts:
+            captured_snapshot["confirmed_facts"] = list(captured_snapshot.get("confirmed_facts", ())) + list(proposed_change.confirmed_facts)
+        prepared = prepare_resolved_rules(
+            [r for r in rules if r.draft_rule.get("kind") == "data_change"],
+            Catalog.from_snapshot(captured_snapshot["catalog"]))
+        if prepared.problems:
+            return CandidatePreparation(captured_snapshot, (), removed_ids, stage="rules_resolved",
+                                        problems=prepared.problems)
+        from .data import prepare_data, DataPreparationError
+        try:
+            values = prepare_data(captured_snapshot, prepared.rules, captured_snapshot.get("confirmed_facts", ()))
+        except DataPreparationError as error:
+            return CandidatePreparation(captured_snapshot, (), removed_ids, stage="rules_resolved",
+                                        problems=(Problem("invalid_data_change", "question", str(error)),))
+        effective = prepare_resolved_rules(rules, values.catalog)
+        return CandidatePreparation(captured_snapshot, effective.rules, removed_ids, stage="data_prepared",
+                                    problems=effective.problems,
+                                    refreshes=effective.refreshes if effective.ok else {},
+                                    prepared_data=values.data if effective.ok else None)
     return CandidatePreparation(captured_snapshot, rules, removed_ids)
