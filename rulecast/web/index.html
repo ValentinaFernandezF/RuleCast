@@ -17,6 +17,7 @@
     </div>
   </header>
 
+  <div class="app">
   <main class="dashboard">
     <div class="filters">
       <label for="product">Product</label>
@@ -55,21 +56,19 @@
     </article>
   </main>
 
-  <!-- Chat pop-up -->
-  <button id="chat-open" class="chat-fab" type="button" aria-label="Open chat">
-    <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z"/></svg>
-  </button>
-
-  <section id="chat" class="chat-pop" hidden aria-label="Chat with RuleCast">
+  <!-- Chat, always open on the right -->
+  <section id="chat" class="chat-pop" aria-label="Chat with RuleCast">
     <header class="chat-head">
-      <div>
-        <strong>RuleCast assistant</strong>
-        <span>Tell me a rule or attach a file</span>
+      <div class="chat-title">
+        <span class="chat-avatar" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z"/></svg>
+        </span>
+        <div>
+          <strong>RuleCast assistant</strong>
+          <span><i class="online"></i>Tell me a rule or attach a file</span>
+        </div>
       </div>
-      <div class="chat-head-actions">
-        <button id="reset" class="icon-btn" type="button" title="New conversation">↺</button>
-        <button id="chat-close" class="icon-btn" type="button" title="Close">×</button>
-      </div>
+      <button id="reset" class="icon-btn" type="button" title="New conversation">↺</button>
     </header>
     <div id="messages" class="messages" aria-live="polite">
       <div class="msg agent"><div class="bubble">Hello! Tell me a purchasing rule, or attach a document (PDF, email, CSV or text) that contains one. I will propose how to apply it, and nothing changes until you approve.</div></div>
@@ -87,6 +86,7 @@
     </form>
     <div id="drop" class="drop" hidden>Drop files to attach</div>
   </section>
+  </div>
 
   <script src="/web/app.js"></script>
 </body>

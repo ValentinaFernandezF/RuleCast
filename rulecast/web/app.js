@@ -237,7 +237,7 @@ function renderProductsTable() {
       el("td", "", fmt(s.demand)), el("td", "", s.days === null ? "–" : fmt(s.days)));
     row.addEventListener("click", () => {
       selectProduct(p.Id);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      document.querySelector(".dashboard").scrollTo({ top: 0, behavior: "smooth" });
     });
     table.append(row);
   });
@@ -292,12 +292,6 @@ const drop = $("drop");
 const chat = $("chat");
 let attached = [];
 let busy = false;
-
-function openChat(open) {
-  chat.hidden = !open;
-  $("chat-open").setAttribute("aria-label", open ? "Close chat" : "Open chat");
-  if (open) text.focus();
-}
 
 function scrollDown() { messages.scrollTop = messages.scrollHeight; }
 
@@ -422,8 +416,6 @@ async function approveProposal(button) {
   }
 }
 
-$("chat-open").addEventListener("click", () => openChat(chat.hidden));
-$("chat-close").addEventListener("click", () => openChat(false));
 $("composer").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(); });
 text.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
