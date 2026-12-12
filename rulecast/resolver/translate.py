@@ -1,9 +1,11 @@
 """Draft parts -> catalog facts: selectors -> ids, time -> weeks, amounts -> whole units."""
 
+from datetime import date, timedelta
 import difflib
 from fractions import Fraction
 import math
 
+from .catalog import MISSING
 from .models import Context
 
 
@@ -50,8 +52,65 @@ def _match(selector: dict, dimension: str, ctx: Context, path: str) -> frozenset
     return frozenset(found) if ok else None
 
 
+def _sellers(catalog) -> dict[int, set[int]]:
+    """product -> its suppliers, lanes without a lead time included (they still sell the product)."""
+    sellers = {product: set() for product in catalog.products}
+    for supplier, product in [*catalog.lanes, *catalog.skipped_lanes]:
+        sellers[product].add(supplier)
+    return sellers
+
+
+def _country(selector: dict, dimension: str, ctx: Context, path: str) -> frozenset[int] | None:
+    """Suppliers by Supplier.Country; products by the countries of their suppliers (quantifier any / all)."""
+    catalog, countries = ctx.catalog, selector["countries"]
+    if not countries or dimension == "warehouses":
+        ctx.fail("invalid_draft", "I did not understand the rule: a country selection needs countries and selects "
+                                  "suppliers or products.", path)
+        return None
+    wanted = {_norm(c) for c in countries}
+    bad = catalog.issues_of("Supplier", "Country")
+    known = {s: _norm(row["country"]) in wanted for s, row in catalog.suppliers.items() if (s,) not in bad}
+    where = " or ".join(c.strip() for c in countries)
+    if dimension == "suppliers":
+        found, depends = {s for s, hit in known.items() if hit}, {s: [] for (s,) in bad}
+    else:
+        quantifier = selector["quantifier"]
+        if quantifier is None:
+            ctx.fail("quantifier_missing", f"Should a product count as from {where} when at least one of its "
+                                           f"suppliers is in {where}, or only when all of them are?", path,
+                     value=where)
+            return None
+        found, depends = set(), {}
+        for product, suppliers in _sellers(catalog).items():
+            flags = {known.get(s) for s in suppliers}  # None: country unknown
+            decided = True if quantifier == "any" else False
+            member = decided if decided in flags else (None if None in flags else (not decided and bool(suppliers)))
+            if member:
+                found.add(product)
+            elif member is None:
+                for supplier in suppliers - set(known):
+                    depends.setdefault(supplier, []).append(catalog.products[product]["name"])
+        rule = "at least one of its suppliers is" if quantifier == "any" else "all its suppliers are"
+        ctx.notes.append(f"A product counts as from {where} when {rule} there (Supplier country).")
+    for supplier, products in sorted(depends.items()):
+        issue, name = bad[supplier,], catalog.suppliers[supplier]["name"]
+        stored = "missing" if issue.value is None else f"'{issue.value}' ({issue.reason})"
+        what = f"whether {', '.join(sorted(products))} count as from {where}" if products else f"whether {name} is in {where}"
+        ctx.fail("data_missing" if issue.kind == MISSING else "data_implausible",
+                 f"{name}: the country is {stored} in the data, so I cannot tell {what}. "
+                 f"What is the correct country of {name}?", "Supplier.Country",
+                 entity={"type": "supplier", "name": name}, value=issue.value, affected=tuple(sorted(products)))
+    return None if depends else frozenset(found)
+
+
 def resolve_selector(selector: dict, dimension: str, ctx: Context, path: str) -> frozenset[int] | None:
     kind = selector["kind"]
+    if kind == "supplier_country":
+        return _country(selector, dimension, ctx, path)
+    if kind == "scope_of_draft":  # resolve() replaces these by the referenced rule's selector
+        ctx.fail("invalid_draft", f"I did not understand the rule: it refers to rule '{selector['draft_key']}', "
+                                  "which is not in this message.", path, value=selector["draft_key"])
+        return None
     if kind == "all":
         return frozenset(universe(ctx.catalog, dimension))
     if kind == "match":
@@ -94,6 +153,8 @@ def describe(selector: dict, dimension: str) -> str:
     if kind in ("all_of", "any_of"):
         joiner = " and " if kind == "all_of" else " or "
         return joiner.join(describe(s, dimension) for s in selector["selectors"])
+    if kind == "supplier_country":
+        return f"{dimension} from {' or '.join(c.strip() for c in selector['countries'])}"
     return kind
 
 
@@ -140,8 +201,41 @@ def resolve_weeks(time: dict, ctx: Context, path: str = "time.selection") -> tup
         window = [w for w in horizon if start <= w <= end]
         hits = [w for w in window if (w - start) % every == 0]
         return tuple(hits if selection["match"] == "matching_weeks" else [w for w in window if w not in hits])
+    if kind in ("date_range", "month"):
+        return _calendar(selection, ctx, path)
     ctx.fail("unsupported_rule", f"I cannot apply this kind of rule yet: a time selection by '{kind}'.", path)
     return None
+
+
+def _calendar(selection: dict, ctx: Context, path: str) -> tuple[int, ...] | None:
+    """README calendar: weeks run Monday to Sunday from Settings.PlanningStart; a week belongs to its Monday's month.
+    A date range selects every week it touches."""
+    start, horizon = date.fromisoformat(ctx.catalog.planning_start), ctx.catalog.weeks
+    monday = {week: start + timedelta(weeks=week - 1) for week in horizon}
+    if selection["kind"] == "month":
+        year, month = selection["year"], selection["month"]
+        weeks = tuple(w for w in horizon if (monday[w].year, monday[w].month) == (year, month))
+        label, how = f"{year}-{month:02d}", "a week belongs to the month of its Monday"
+    else:
+        try:
+            first, last = date.fromisoformat(selection["from_date"]), date.fromisoformat(selection["to_date"])
+        except ValueError:
+            ctx.fail("invalid_draft", "I did not understand the rule: the dates are not in the form YYYY-MM-DD.", path)
+            return None
+        if first > last:
+            ctx.fail("invalid_draft", f"I did not understand the rule: {first} comes after {last}.", path)
+            return None
+        weeks = tuple(w for w in horizon if monday[w] <= last and first <= monday[w] + timedelta(days=6))
+        label, how = f"{first} to {last}", "a week counts when any of its days is in the range"
+        if weeks and (first < start or last > monday[horizon[-1]] + timedelta(days=6)):
+            ctx.notes.append(f"Dates outside the planning horizon ({start} to "
+                             f"{monday[horizon[-1]] + timedelta(days=6)}) are left out.")
+    if not weeks:
+        ctx.fail("week_out_of_range", f"{label} is outside the planning horizon (weeks {horizon[0]} to {horizon[-1]}, "
+                                      f"{start} to {monday[horizon[-1]] + timedelta(days=6)}).", path, value=label)
+        return None
+    ctx.notes.append(f"{label} is week{'s' if len(weeks) > 1 else ''} {format_weeks(weeks)} ({how}).")
+    return weeks
 
 
 def format_weeks(weeks) -> str:

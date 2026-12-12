@@ -100,9 +100,9 @@ class ProblemsTest(unittest.TestCase):
         (problem,) = self.problems(draft, [active("R1", closure((2, 4)), "Castorella")])
         self.assertEqual(problem.code, "target_not_found")
 
-    def test_end_stock_maximum_is_unsupported(self):
+    def test_soft_stock_rule_is_unsupported(self):
         draft = her_draft("ex-01 safety stock")
-        first_rule(draft)["bound"]["operator"] = "<="
+        first_rule(draft)["strength"] = {"mode": "soft", "penalty_euros_per_measure_unit": 2}
         (problem,) = self.problems(draft)
         self.assertEqual((problem.code, problem.reply_type), ("unsupported_rule", "decline"))
 

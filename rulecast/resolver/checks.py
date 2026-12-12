@@ -68,7 +68,31 @@ def _spend_cap_gaps(rule, ctx: Context) -> None:
                      affected=(p_name,))
 
 
-GAPS = {"stock_floor": _stock_floor_gaps, "line_cap": _line_cap_gaps, "spend_cap": _spend_cap_gaps}
+def _moq_gaps(rule, ctx: Context) -> None:
+    """Multiples and minimum order sizes interact with the minimum order quantity of every lane in scope."""
+    catalog, ids = ctx.catalog, rule.scope_ids
+    for (supplier, product), issue in sorted(catalog.issues_of("Supplier_Product", "MinOrderQuantity").items()):
+        if supplier in ids["suppliers"] and product in ids["products"]:
+            s_name, p_name = catalog.suppliers[supplier]["name"], catalog.products[product]["name"]
+            ctx.fail(_code(issue), f"{s_name} x {p_name}: the minimum order quantity is {_stored(issue)} in the "
+                                   f"data ({issue.reason}), and this rule depends on it. What is the correct minimum "
+                                   "order quantity?", "Supplier_Product.MinOrderQuantity",
+                     entity={"type": "supplier", "name": s_name}, value=issue.value, affected=(p_name,))
+
+
+def _missing_price_gaps(rule, ctx: Context) -> None:
+    """A maximum on total cost reads every price; like a spend maximum, only a missing price stops it (D6)."""
+    for (supplier, product), issue in sorted(ctx.catalog.issues_of("Supplier_Product", "Price").items()):
+        if issue.kind == MISSING:
+            s_name, p_name = ctx.catalog.suppliers[supplier]["name"], ctx.catalog.products[product]["name"]
+            ctx.fail("data_missing", f"{s_name} x {p_name}: the price is missing in the data, and the total cost "
+                                     "depends on it. What is the correct price?", "Supplier_Product.Price",
+                     entity={"type": "supplier", "name": s_name}, affected=(p_name,))
+
+
+GAPS = {"stock_floor": _stock_floor_gaps, "start_stock_floor": _stock_floor_gaps, "stock_max": _stock_floor_gaps,
+        "line_cap": _line_cap_gaps, "spend_cap": _spend_cap_gaps, "line_multiple": _moq_gaps,
+        "order_size_floor": _moq_gaps, "cost_cap": _missing_price_gaps}
 
 
 # Impossibility without the solver.
@@ -93,11 +117,11 @@ def _minimum_spend(rule, ctx: Context) -> None:
                                     f"{float(wanted):,.2f} euros is impossible.", "bound.amount", value=float(most))
 
 
-def _floors(rules) -> dict[tuple[int, int, int], int]:
+def _floors(rules, types=("end_stock_min",)) -> dict[tuple[int, int, int], int]:
     floors = {}
     for rule in rules:
         for check in rule.checks:
-            if check["type"] == "end_stock_min":
+            if check["type"] in types:
                 for p, w, t, units in check["items"]:
                     floors[p, w, t] = max(floors.get((p, w, t), 0), units)
     return floors
@@ -185,6 +209,58 @@ def _capacity(resolution: Resolution, catalog, active) -> list:
     return ctx.problems
 
 
+STOCK_MINIMA = ("end_stock_min", "start_stock_min")
+
+
+def _maxima(rules) -> dict[tuple[int, int, int], int]:
+    maxima = {}
+    for rule in rules:
+        for check in rule.checks:
+            if check["type"] == "start_stock_max_on_arrival":
+                for p, w, t, units in check["items"]:
+                    maxima[p, w, t] = min(maxima.get((p, w, t), units), units)
+    return maxima
+
+
+def _max_below_min(resolution: Resolution, catalog, active) -> list:
+    """A maximum (start stock in an arrival week) below a minimum for the same product, warehouse and week:
+    start stock >= end stock >= minimum > maximum. New rules alone -> impossible_rule; with active rules ->
+    rule_conflict naming them."""
+    new = [(None, None, r) for r in resolution.adds]
+    ctx = Context(catalog, resolution.adds[0].draft_key if len(resolution.adds) == 1 else None,
+                  tuple(dict.fromkeys(ref for r in resolution.adds for ref in r.source_refs)))
+    clashes = {}  # (maximum rule id, minimum rule id) -> [(p, w, t, max, min)]
+    for max_id, _, max_rule in [*new, *active]:
+        for min_id, _, min_rule in [*new, *active]:
+            if max_id is not None and min_id is not None:
+                continue  # two active rules were checked when the later one was proposed
+            low, high = _floors([min_rule], STOCK_MINIMA), _maxima([max_rule])
+            hits = sorted((p, w, t, high[p, w, t], low[p, w, t]) for p, w, t in set(low) & set(high)
+                          if high[p, w, t] < low[p, w, t])
+            if hits:
+                clashes.setdefault((max_id, min_id), []).extend(hits)
+    summaries = {rule_id: summary for rule_id, summary, _ in active}
+    for (max_id, min_id), hits in clashes.items():
+        p, w, t, high, low = hits[0]
+        products = sorted({catalog.products[h[0]]["name"] for h in hits})
+        example = (f"for example {catalog.products[p]['name']} in {catalog.warehouses[w]['name']}, week {t}: at most "
+                   f"{high:,} units but at least {low:,} units")
+        value = {"product": catalog.products[p]["name"], "week": t, "maximum": high, "minimum": low}
+        if max_id is None and min_id is None:
+            ctx.fail("impossible_rule", f"This change asks for a maximum stock below its own minimum stock for "
+                                        f"{', '.join(products)} ({example}).", "bound.amount", value=value,
+                     affected=tuple(products))
+            continue
+        other = max_id or min_id
+        side = "maximum stock is below the minimum stock" if min_id else "minimum stock is above the maximum stock"
+        ctx.fail("rule_conflict", f"This {side} of the active rule {other}: {summaries[other]} It affects "
+                                  f"{', '.join(products)} ({example}). Should the active rule {other} stay, change, "
+                                  "or should this rule leave these products out?", "bound.amount",
+                 entity={"type": "rule", "name": other}, value=value,
+                 candidates=(f"{other}: {summaries[other]}",), affected=(other,))
+    return ctx.problems
+
+
 def check_resolution(resolution: Resolution, catalog, kept_rules=()) -> Resolution:
     """Append data-gap, impossibility and conflict problems for the new rules; collects all, never stops early.
 
@@ -196,5 +272,5 @@ def check_resolution(resolution: Resolution, catalog, kept_rules=()) -> Resoluti
         GAPS.get(rule.family, lambda *_: None)(rule, ctx)  # data_change has no data-gap check
         _minimum_spend(rule, ctx)
         problems += ctx.problems
-    problems += _capacity(resolution, catalog, active)
+    problems += _capacity(resolution, catalog, active) + _max_below_min(resolution, catalog, active)
     return replace(resolution, problems=resolution.problems + tuple(problems))

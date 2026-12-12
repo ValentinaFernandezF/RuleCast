@@ -85,6 +85,7 @@ class Catalog:
     demand_13: dict[tuple[int, int], int]
     first_arrival: dict[int, int | None]
     issues: tuple[DataIssue, ...] = ()
+    planning_start: str | None = None  # ISO date of week 1's Monday (Settings.PlanningStart)
 
     def issues_of(self, table: str, field: str) -> dict[tuple[int, ...], DataIssue]:
         return {issue.key: issue for issue in self.issues if issue.table == table and issue.field == field}
@@ -109,6 +110,7 @@ class Catalog:
             "skipped_lanes": sorted(self.skipped_lanes),
             "demand_13": [(p, w, units) for (p, w), units in sorted(self.demand_13.items())],
             "first_arrival": sorted(self.first_arrival.items()),
+            "planning_start": self.planning_start,
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return sha256(encoded.encode("utf-8")).hexdigest()
@@ -144,7 +146,8 @@ class Catalog:
         for product in products:
             leads = [lane["lead_time_weeks"] for (_, p), lane in lanes.items() if p == product]
             first[product] = 1 + min(leads) if leads else None
-        return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first, find_issues(rows))
+        return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first, find_issues(rows),
+                   rows["Settings"][0]["PlanningStart"])
 
     @classmethod
     def load(cls, database_path: str) -> "Catalog":

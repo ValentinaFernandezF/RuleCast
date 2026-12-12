@@ -229,6 +229,91 @@ class ImpossibilityTest(unittest.TestCase):
         self.assertEqual(check_resolution(resolve(reachable, cat), cat).problems, ())
 
 
+def maximum_draft(days, products=None) -> dict:
+    """'At most N days of stock in weeks with a new arrival', for all products or all except the categories."""
+    draft = her_draft("ex-16 arrival-triggered maximum")
+    first_rule(draft)["bound"]["amount"] = {"value": days, "unit": "days_of_stock"}
+    first_rule(draft)["scope"]["products"] = {"kind": "all"} if products is None else {
+        "kind": "exclude", "base": {"kind": "all"}, "excluded": {"kind": "match", "field": "category", "values": products}}
+    return draft
+
+
+class MaximumBelowMinimumTest(unittest.TestCase):
+    def test_new_maximum_below_active_minimum(self):
+        cat = catalog()
+        rules = [active("R1", floor_draft(45, ["Snacks"]), "snacks keep 45 days")]
+        (problem,) = checked(resolve(maximum_draft(30), cat, rules), cat, rules).problems
+        self.assertEqual((problem.code, problem.reply_type, problem.affected), ("rule_conflict", "question", ("R1",)))
+        self.assertTrue(problem.candidates[0].startswith("R1: ") and "45 days" in problem.message)
+        self.assertLess(problem.value["maximum"], problem.value["minimum"])
+        self.assertEqual(checked(resolve(maximum_draft(30, ["Snacks"]), cat, rules), cat, rules).problems, ())
+
+    def test_new_minimum_above_active_maximum(self):
+        cat = catalog()
+        rules = [active("R1", maximum_draft(30), "at most 30 days")]
+        (problem,) = checked(resolve(floor_draft(45, ["Snacks"]), cat, rules), cat, rules).problems
+        self.assertEqual((problem.code, problem.affected), ("rule_conflict", ("R1",)))
+
+    def test_both_in_one_message_is_impossible(self):
+        cat = catalog()
+        both = floor_draft(45, ["Snacks"])
+        maximum = first_rule(maximum_draft(30))
+        both["operations"][0]["rules"].append({**maximum, "draft_key": "maximum"})
+        problems = checked(resolve(both, cat), cat).problems
+        self.assertEqual({(p.code, p.reply_type) for p in problems}, {("impossible_rule", "decline")})
+
+    def test_maximum_above_minimum_is_fine(self):
+        cat = catalog()
+        rules = [active("R1", floor_draft(20, ["Snacks"]), "snacks keep 20 days")]
+        self.assertEqual(checked(resolve(maximum_draft(30), cat, rules), cat, rules).problems, ())
+
+
+class CountryGapTest(DatabaseCopy):
+    def country_draft(self, countries, quantifier="any") -> dict:
+        draft = her_draft("ex-11 country correction and clarified draft; original instruction remains in context")
+        draft["operations"][0]["rules"] = draft["operations"][0]["rules"][:1]
+        draft["data_facts"] = []
+        first_rule(draft)["scope"]["products"] = {"kind": "supplier_country", "countries": countries,
+                                                  "quantifier": quantifier}
+        return draft
+
+    def test_every_country_issue_that_decides_a_product_names_supplier_and_products(self):
+        cat = catalog()
+        bad = cat.issues_of("Supplier", "Country")
+        self.assertTrue(bad)
+        clean = sorted({row["country"] for s, row in cat.suppliers.items() if (s,) not in bad})
+        problems = resolve(self.country_draft(clean, "all"), cat).problems
+        for (supplier,) in bad:
+            name = cat.suppliers[supplier]["name"]
+            (problem,) = [p for p in problems if p.entity == {"type": "supplier", "name": name}]
+            self.assertEqual(problem.field, "Supplier.Country")
+            sold = {cat.products[p]["name"] for s, p in [*cat.lanes, *cat.skipped_lanes] if s == supplier}
+            self.assertTrue(problem.affected and set(problem.affected) <= sold)
+            self.assertTrue(all(product in problem.message for product in problem.affected))
+
+    def test_injected_code_among_full_names(self):
+        cat = catalog()
+        supplier, country = next((s, row["country"]) for s, row in sorted(cat.suppliers.items())
+                                 if (s,) not in cat.issues_of("Supplier", "Country"))
+        self.change(f"UPDATE Supplier SET Country = 'XX' WHERE Id = {supplier}")
+        copy = Catalog.load(str(self.db))
+        problems = resolve(self.country_draft([country]), copy).problems
+        self.assertIn(("data_implausible", copy.suppliers[supplier]["name"]),
+                      {(p.code, (p.entity or {}).get("name")) for p in problems})
+
+    def test_clean_country_selects_products_of_its_suppliers(self):
+        cat = catalog()
+        bad = cat.issues_of("Supplier", "Country")
+        country = next(row["country"] for s, row in sorted(cat.suppliers.items()) if (s,) not in bad)
+        resolution = resolve(self.country_draft([country]), cat)
+        sellers = {s for s, row in cat.suppliers.items() if row["country"] == country}
+        expected = {p for s, p in [*cat.lanes, *cat.skipped_lanes] if s in sellers}
+        if resolution.ok:
+            self.assertEqual(set(resolution.adds[0].scope_ids["products"]), expected)
+        else:  # products whose other suppliers have an unknown country cannot be decided
+            self.assertTrue(all(p.field == "Supplier.Country" for p in resolution.problems))
+
+
 if __name__ == "__main__":
     unittest.main()
 

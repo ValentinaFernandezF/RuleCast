@@ -170,7 +170,9 @@ class HandleMessageTest(unittest.TestCase):
         self.assertTrue(all(e["source_id"].startswith("attachment:1/") for e in context["evidence"]))
 
     def test_answer_sees_the_pending_fields_then_decline_clears_them(self):
-        model = FakeModel(self, misspelled(), her_draft("ex-16 arrival-triggered maximum"))
+        soft = her_draft("ex-01 safety stock")
+        first_rule(soft)["strength"] = {"mode": "soft", "penalty_euros_per_measure_unit": 2}  # still unsupported
+        model = FakeModel(self, misspelled(), soft)
         self.send(model, "We always want at least 500 units of Olive Oil 500ml.")
         result = self.send(model, "Yes, Olive Oil 500 ml.")
         conversation = model.payloads[1]["conversation"]

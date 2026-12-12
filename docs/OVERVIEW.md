@@ -35,10 +35,10 @@ Intended: `RuleStore.approve()` activates the pending change set; the plan is co
 | File reader | `rulecast/agent/file_reader.py` `read_attachments()` | built | teammate |
 | Briefing | `rulecast/agent/briefing.py` `build_briefing()` | built | teammate |
 | Interpreter (OpenAI, strict schema) | `rulecast/agent/interpreter.py` `interpret()`; schema `contracts/openai_rule_draft.schema.json` | built | teammate |
-| Resolver | `rulecast/resolver/resolve.py` `resolve()`, `resolve_rule()`; families `stock_floor`, `line_cap`, `spend_cap` | built | me |
+| Resolver | `rulecast/resolver/resolve.py` `resolve()`, `resolve_rule()`; one family per checker check type (`families.py`, `docs/RESOLVER.md` §5); selectors incl. `supplier_country`, `scope_of_draft`, `date_range`, `month` (`translate.py`) | built | me |
 | Data changes and stated facts | `rulecast/resolver/data_changes.py`, `rulecast/planning/data.py` `prepare_data()` | built (resolved and applied to data; facts not stored, §5) | teammate |
 | Catalog and data issues | `rulecast/resolver/catalog.py` `Catalog.load()`, `from_snapshot()`, `find_issues()`, `fingerprint()` | built | both |
-| Checks | `rulecast/resolver/checks.py` `check_resolution()` | built | me |
+| Checks | `rulecast/resolver/checks.py` `check_resolution()`: data gaps per family, capacity, minimum spend, maximum below minimum | built | me |
 | Rule selection and refresh | `rulecast/planning/engine.py` `select_rule_set()`, `prepare_resolved_rules()`, `calculate_candidate()` | built (engine steps 1–3) | teammate |
 | Reply step | `rulecast/message.py` `reply_for()` | built | me |
 | `handle_message` | `rulecast/message.py` `handle_message()`, `kept_rules()` | built | me |
@@ -114,6 +114,10 @@ Each line: the decision, and why.
 | D12 | The existing conversation fields are used as they are; `pending_clarification = {reply_type, problems: [{code, entity, field, value}]}`; attachment chunks carried into `evidence`. | The teammate's briefing already validates and sends them; no change to her files. |
 | D17 | Reply texts are templates, no model call. | Every name and number comes from the resolver and checks (no invented values), `mention` words are guaranteed and testable without the model, about 0 s per call, deterministic. Later option: polish only the proposal text, with a check that every name and number survives. |
 | D18 | Solver conflict check: only a hook (`solver_conflicts`) after the checks. If built as planned, `UNKNOWN` counts as no conflict and is logged (proposed, not final). | Needs the compiler (`docs/RESOLVER.md` §10.6). |
+| D19 | A calendar date range selects every week it touches (Monday–Sunday weeks). | Safe for closures: no order on a closed day. |
+| D20 | A stock-value rule asks for the value per unit (`undefined_measure`). | The README defines no stock value; never guess a price. |
+| D21 | A start-of-week minimum applies from the first possible arrival, like safety stock. | The plan cannot change the stock earlier. |
+| D22 | A `supplier_country` product selection without any/all asks (`quantifier_missing`). | "From Thailand" is ambiguous for products with suppliers in several countries (ex-11 T1). |
 
 ### Out of scope so far (decided)
 
@@ -151,8 +155,9 @@ Next step in this order: agree on items 1–2, then build the compiler for the t
 
 - Compiler, solve with rules, verification, explanation / plan diff, HTTP server, root `Dockerfile`, UI.
 - Solver conflict check (`solver_conflicts` hook).
-- Level 3–5 families: maximum stock on arrival (ex-12, ex-16 T7), quantity caps per period, multiples, order counts, soft rules; `supplier_country`, `scope_of_draft`, `month` / `date_range` selections.
-- Cheap checks for the next families (`docs/RESOLVER.md` §10.5) and the "cap below MOQ" note.
+- Soft rules outside the `sum` families (the checker has no penalty there); stock value (needs a value per unit: asks); cost limits for part of the plan; `aggregation.group_by` (e.g. "per month" → one sum per group).
+- Using facts stated in the same message for selectors (ex-11 T2: "Mekoralis Trading is in Vietnam" still gives the Mekoralis gap; the Siamelle `'TH'` gap the case accepts is also given).
+- Cheap checks `multiple_of` vs `line_max`, minimum order size above the largest line, "cap below MOQ" (`docs/RESOLVER.md` §10.5).
 - Langfuse tracing in application code (only `scripts/eval_cases.py` traces).
 
 ### Known problems

@@ -115,9 +115,6 @@ def _rule_problems(rule: dict, ctx: Context) -> bool:
     if rule["kind"] != "constraint":
         ctx.fail("unsupported_rule", "I cannot apply this kind of rule yet: a change of the data.", "change")
         return True
-    if rule["strength"]["mode"] != "hard":
-        ctx.fail("unsupported_rule", "I cannot apply this kind of rule yet: a soft rule with a penalty.", "strength")
-        return True
     return False
 
 
@@ -137,6 +134,10 @@ def resolve_rule(rule: dict, catalog, *, catalog_fingerprint: str | None = None)
                  f"{bound['amount']['unit']} ({rule['aggregation']['mode']}, counted by {rule['time']['basis']}).",
                  "measure")
         return None, tuple(ctx.problems)
+    if rule["strength"]["mode"] != "hard" and not family.soft:
+        ctx.fail("unsupported_rule", "I cannot apply this kind of rule yet: a soft rule with a penalty (supported "
+                                     "for totals of spend, quantity and orders).", "strength")
+        return None, tuple(ctx.problems)
     ids = resolve_scope(rule["scope"], ctx)
     weeks = resolve_weeks(rule["time"], ctx)
     if ids is None or weeks is None:
@@ -145,11 +146,26 @@ def resolve_rule(rule: dict, catalog, *, catalog_fingerprint: str | None = None)
     if built is None or ctx.problems:
         return None, tuple(ctx.problems)
     checks, defaults, summary = built
+    defaults = (*ctx.notes, *defaults)
     scope_ids = {dim: sorted(selected) for dim, selected in ids.items()}
     return ResolvedRule(rule["draft_key"], family.name, summary, scope_ids, weeks, checks, defaults,
                         ctx.source_refs, rule,
                         catalog_fingerprint=catalog_fingerprint if catalog_fingerprint is not None
                         else catalog.fingerprint()), ()
+
+
+def _inline(selector: dict, scopes: dict, seen=()) -> dict:
+    """Replace scope_of_draft references by the referenced rule's selector (unknown keys stay for translate)."""
+    if selector["kind"] == "scope_of_draft":
+        key = selector["draft_key"]
+        target = scopes.get(key, {}).get(selector["dimension"])
+        return selector if target is None or key in seen else _inline(target, scopes, (*seen, key))
+    if selector["kind"] == "exclude":
+        return {**selector, "base": _inline(selector["base"], scopes, seen),
+                "excluded": _inline(selector["excluded"], scopes, seen)}
+    if selector["kind"] in ("all_of", "any_of"):
+        return {**selector, "selectors": [_inline(s, scopes, seen) for s in selector["selectors"]]}
+    return selector
 
 
 def resolve(draft: dict, catalog, active_rules=(), evidence_ids=None) -> Resolution:
@@ -158,6 +174,9 @@ def resolve(draft: dict, catalog, active_rules=(), evidence_ids=None) -> Resolut
     sanity = Context(catalog)
     check_draft(draft, sanity, evidence_ids)
     adds, removes, problems = [], [], list(sanity.problems)
+    scopes = {r.draft_rule["draft_key"]: r.draft_rule["scope"] for r in active_rules if "scope" in r.draft_rule}
+    scopes.update({rule["draft_key"]: rule["scope"] for operation in draft["operations"]
+                   for rule in operation.get("rules", ())})
     for index, operation in enumerate(draft["operations"]):
         if operation["action"] in ("replace", "remove"):
             ctx = Context(catalog, source_refs=tuple(operation["source_refs"]))
@@ -165,9 +184,12 @@ def resolve(draft: dict, catalog, active_rules=(), evidence_ids=None) -> Resolut
             problems.extend(ctx.problems)
             removes.extend(found or ())
         for rule in operation.get("rules", ()):
+            if "scope" in rule:
+                rule = {**rule, "scope": {dim: _inline(s, scopes) for dim, s in rule["scope"].items()}}
             resolved, rule_problems = resolve_rule(rule, catalog)
             problems.extend(rule_problems)
             if resolved is not None:
                 adds.append(resolved)
     unique_removes = tuple({r.rule_id: r for r in removes}.values())
+    problems = list({(p.code, p.message): p for p in problems}.values())  # rules sharing a group report a gap once
     return Resolution(tuple(adds), unique_removes, tuple(problems), tuple(draft["data_facts"]) if not problems else ())

@@ -31,7 +31,7 @@ from run_tests import MAX_QUESTIONS_PER_TURN, contains_words  # noqa: E402
 
 DEFAULT_ANSWER = json.loads((KIT / "tests" / "scoring.json").read_text(encoding="utf-8"))["default_answer"]
 
-LEVEL_1_2 = ["ex-01", "ex-02", "ex-03", "ex-04", "ex-05", "ex-06", "ex-07", "ex-12"]
+LEVEL_1_2 = ["ex-01", "ex-02", "ex-03", "ex-04", "ex-05", "ex-06", "ex-07", "ex-08", "ex-09", "ex-10", "ex-11", "ex-12", "ex-13", "ex-14", "ex-15", "ex-16", "ex-17"]
 
 
 def effective(checks: list[dict]) -> dict:

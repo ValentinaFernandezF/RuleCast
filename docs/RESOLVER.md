@@ -119,16 +119,43 @@ For each message, `resolve()` runs these steps. It collects **all** problems ins
 | condition "less than N days" | exempt when stock < ceil(N × sum / 91) |
 | condition "at most N days" | exempt when stock < floor(N × sum / 91) + 1 |
 
-## 5. Supported rule families (levels 1 and 2)
+## 5. Supported rule families
 
-| Family | Planner says, for example | Check produced | Cases |
-|---|---|---|---|
-| `stock_floor` | "Keep 30 days of safety stock for all drinks." | `end_stock_min`: `[product, warehouse, week, min units]` | ex-01, ex-03, ex-05 |
-| `line_cap` | "Do not order from Wiszelka Partners in weeks 4 to 6." | `line_max`: `[supplier, product, warehouse, order week, max units, exempt below or null]` | ex-02, ex-04, ex-07 |
-| `spend_cap` | "In weeks 1 to 4, spend at most 90,000 euros." | `sum`: one total over the selected lines; `null` in a dimension means "all" | ex-06 |
-| `data_change` (teammate) | "Munich has only 40 % of its capacity from week 6." | `{"type": "data_change", "change": …}`: set or multiply a price, lead time, MOQ, capacity or demand, or add a lane; applied by `rulecast/planning/data.py` `prepare_data()` | ex-15 |
+A family matches on the draft's `measure`, `aggregation.mode`, `bound.operator`, `amount.unit` and `time.basis` (`families.py` `FAMILIES`, `find_family`). Every checker check type (`challenge/tests/checker.py` `check_violations`, `check_plan`) has one family:
 
-Later levels add rows to the family table in `families.py`. The other parts stay the same.
+| Family | Planner says, for example | Draft (measure, mode, operator, unit, basis) | Check produced | Cases |
+|---|---|---|---|---|
+| `stock_floor` | "Keep 30 days of safety stock for all drinks." | end_stock, per_product_warehouse_week, >=, units/days/weeks, stock_week | `end_stock_min` `[p, w, week, min]` | ex-01, 03, 05, 12 |
+| `start_stock_floor` | "Start every week with at least 200 units." | start_stock, same, >= | `start_stock_min` `[p, w, week, min]` | — |
+| `stock_max` | "Never hold more than 30 days of stock." | start_stock or end_stock, same, <=; no condition or `only_if new_order_arrival` | `start_stock_max_on_arrival` `[p, w, week, max]` | ex-12, 16 |
+| `line_cap` | "Do not order from Wiszelka in weeks 4 to 6." | order_line_quantity, per_line, <=, units, order_week | `line_max` `[s, p, w, week, max, exempt below]` | ex-02, 04, 07, 08 |
+| `line_multiple` | "Order Siamelle only in full pallets of 600." | order_line_quantity, per_line, multiple_of, units, order_week | `multiple` | ex-10 |
+| `order_size_floor` | "Each order to X has at least 500 units." | order_quantity, per_order, >=, units, order_week | `order_size_min` | — |
+| `spend_cap` | "In weeks 1 to 4, spend at most 90,000 euros." | purchase_spend, sum, <= / >= / ==, euros, order_week; may be soft | `sum` measure spend | ex-06 |
+| `quantity_sum` | "Buy at most 3,000 units of coconut products from Lotavana." | quantity_sum / order_quantity / order_line_quantity, sum, <= / >= / ==, units, order_week; may be soft | `sum` measure quantity | ex-14, 16 |
+| `order_count` | "At most 4 orders to X." | order_count, sum, <= / >= / ==, units, order_week; may be soft | `sum` measure orders | — |
+| `lost_sales_cap` | "Lose at most 100 units of sales." | lost_sales, sum, <=, units, stock_week | `lost_sales_max` | — |
+| `cost_cap` | "The plan may cost at most 300,000 euros." | total_cost, sum, <=, euros, any basis; whole plan only | `cost_max` | — |
+| `stock_value` | "Keep the stock value under 50,000 euros." | stock_value, any | none: `undefined_measure` question (the README defines no value per unit) | — |
+| `data_change` (teammate) | "Munich has only 40 % of its capacity from week 6." | `kind: data_change` | `{"type": "data_change", "change": …}`, applied by `rulecast/planning/data.py` `prepare_data()` | ex-15 |
+
+Rules shared by the families:
+- In a check, `null` in a filter (`suppliers`, `products`, `warehouses`, `weeks`) means "all", as `checker.py` `selected_lines` reads it.
+- `==` on a sum becomes two `sum` checks (`<=` and `>=`).
+- A soft rule is supported only on `sum` families: its `penalty_euros_per_measure_unit` becomes the check's `penalty`. Any other soft rule → `unsupported_rule` (the checker has no penalty elsewhere).
+- A maximum stock applies only in weeks with a new arrival, from the product's first possible arrival (1 + shortest lead time); days round **down**. A start-of-week minimum starts from the first possible arrival, like safety stock (decision 2026-12-12).
+
+### Selectors (`translate.py`)
+
+| Selector | How it resolves |
+|---|---|
+| `all`, `match` (name, sku, category, name_contains), `exclude`, `all_of`, `any_of` | as before (§3) |
+| `scope_of_draft` | `resolve()` replaces it by the referenced rule's selector, from the same message or an active rule (`_inline`); an unknown key → `invalid_draft` |
+| `supplier_country` | suppliers by `Supplier.Country`; products by the countries of their suppliers (lanes without a lead time count: they still sell the product). `quantifier` any = at least one supplier there, all = every supplier there; `null` → `quantifier_missing` question. A supplier whose country has a `Catalog.issues` entry and **decides** a product's membership → `data_missing` / `data_implausible` naming the supplier and those products. |
+| time `date_range` | weeks run Monday to Sunday from `Settings.PlanningStart`; a range selects **every week it touches** (decision 2026-12-12); dates outside the horizon are left out and noted |
+| time `month` | a week belongs to the month of its Monday (README) |
+
+Every calendar translation and country rule is written into `applied_defaults` (`Context.notes`).
 
 ## 6. Problems
 
@@ -141,7 +168,9 @@ Later levels add rows to the family table in `families.py`. The other parts stay
 | `target_not_found` / `target_ambiguous` | question | "Replace/remove" matches no active rule, or more than one. |
 | `invalid_draft` | question | The draft is inconsistent (empty, duplicate names, bad number, unknown evidence). |
 | `model_unresolved` | question, `data_gap` (missing information) or decline (no question possible) | The model marked something as unclear. |
-| `unsupported_rule` | decline | A kind of rule not built yet: soft rules, other families (e.g. maximum stock), the `supplier_country` selector, unsupported data-change fields. |
+| `unsupported_rule` | decline | A kind of rule not built yet: a soft rule outside the sum families, a condition a family does not support, a cost limit for part of the plan, unsupported data-change fields. |
+| `quantifier_missing` | question | A `supplier_country` product selection without any/all. |
+| `undefined_measure` | question | A measure the README does not define (stock value: which value per unit?). |
 | `data_missing` / `data_implausible` | data_gap | (checks, §10) The new rule needs a value that is missing or looks wrong in the data. |
 | `impossible_rule` | decline | (checks, §10) The new rule cannot hold in any plan, e.g. more stock than the warehouse holds. |
 | `rule_conflict` | question | (checks, §10) The new rule fits alone, but not together with active rules; names those rules. |
@@ -326,12 +355,18 @@ An issue counts only if the rule's checks read that value for the ids the rule r
 | `stock_floor` | a selected product has **no** lane with a lead time (`data_missing`, names product, suppliers and "lead time"); a selected warehouse has a capacity issue | a product with one lane without a lead time and another with one: the start week comes from the other lane, and `applied_defaults` says so |
 | `line_cap` | the rule names exactly one supplier and one product, that lane has no lead time, and the cap is above 0 | a closure (cap 0), or a group of lanes: a lane without a lead time cannot be ordered anyway |
 | `spend_cap` | a **minimum** spend (`>=`) whose scope contains a lane with a price issue; any spend rule over a missing price | a maximum spend: the solver avoids an expensive lane by itself |
+| `start_stock_floor`, `stock_max` | as `stock_floor` (lead times give the start week; capacity) | as `stock_floor` |
+| `line_multiple`, `order_size_floor` | a lane in scope has a missing or non-positive MOQ | — |
+| `cost_cap` | any lane has a **missing** price (the total cost reads every price) | an implausible price: a maximum, like a spend maximum |
+| `supplier_country` selector | in the resolver (see §5 Selectors) | a supplier with a bad country whose products are decided by other suppliers |
+| `quantity_sum`, `order_count`, `lost_sales_cap` | — (they read no value with known issues) | |
 
 ### 10.3 Impossibility and conflicts without the solver
 
 - **Stock floors vs capacity.** Per warehouse and week, the units needed are the sum over products of the largest floor per (product, warehouse, week). If the new rules alone need more than the capacity → `impossible_rule`. If they fit alone but not with the active floors → `rule_conflict`, naming the active rules that raise a floor in that week (`candidates` = "R1: summary", `affected` = rule ids). Floors are end-of-week stock, and capacity limits end-of-week stock, so this is a proof, not a guess.
 - **Largest days that fit.** For one new rule in days or weeks of stock, the problem's `value["largest_days"]` is the largest whole number of days that would still fit, found by a binary search with the same formula. The reply text can offer it.
 - **Minimum spend above what can be bought.** A `>=` spend larger than Σ (planner's largest order line × price) over the lanes, warehouses and order weeks in scope → `impossible_rule`. The largest line is the planner's own bound `ceil(22 × average weekly demand) + MOQ`.
+- **Maximum below minimum.** For the same (product, warehouse, week), a `start_stock_max_on_arrival` below an `end_stock_min` or `start_stock_min`: in an arrival week, start stock ≥ end stock ≥ minimum > maximum (README line 172, `checker.py:234-241`). Both from the new rules → `impossible_rule`; one side active → `rule_conflict` naming that rule, with one example (product, warehouse, week, both values) and every affected product (ex-12 T2). Two active rules are not compared again. INFERRED: a strong signal, not a full proof, because a product could get no arrival at all.
 - **Not built:** a `line_max` with 0 < max < MOQ of a lane is a closure in disguise (that lane can only get 0); the plan was to mention it in `applied_defaults`, not to raise a problem.
 
 Verified on the kit data for ex-13 (all products; capacity Hamburg 86,000, Munich 81,000; largest week): 25 days need 40,958 / 38,425 units (fits, ex-13 T2 proposal); 52 days 85,178 / 79,902 (fits); 53 days 86,822 / 81,441 (does not fit); 90 days 147,416 / 138,285 (ex-13 T1 decline). Tests compute these sums from the catalog instead of copying them.
@@ -344,10 +379,10 @@ Verified on the kit data for ex-13 (all products; capacity Hamburg 86,000, Munic
 | 1 | kept active rules (`kept_rules`) | active rules minus removals | the resolver's codes for an active rule that no longer resolves, named "Active rule Rn"; `scope_changed` |
 | 2 | data gaps | new rules | `data_missing`, `data_implausible` → data_gap |
 | 3 | impossibility, new rules alone | new rules | `impossible_rule` → decline |
-| 4 | capacity conflicts with active floors | new + kept rules | `rule_conflict` → question |
+| 4 | capacity conflicts with active floors; maximum below minimum | new + kept rules | `rule_conflict` → question (`impossible_rule` when only new rules clash) |
 | 5 | solver conflict check (**not built**) | new + kept rules | `impossible_rule`, `rule_conflict`; only when 0–4 found nothing |
 
-### 10.5 Design for the next families (not built)
+### 10.5 Design notes for the families (built 2026-12-12 except where marked)
 
 Data gaps, same mechanism (fields the family reads ∩ `Catalog.issues`, limited to the resolved ids):
 
@@ -355,7 +390,7 @@ Data gaps, same mechanism (fields the family reads ∩ `Catalog.issues`, limited
 |---|---|
 | `supplier_country` selector (ex-11) | a supplier of a candidate product has a missing country (ex-11 T1: Mekoralis) or an inconsistent spelling (ex-11 T2: Siamelle `'TH'`); name the supplier **and** the products whose selection depends on it |
 | maximum stock (`start_stock_max_on_arrival`, ex-12, ex-16 T7) | as `stock_floor` |
-| shelf-life rules | a selected product has a missing or non-positive shelf life (Kitchen Roll 4-pack, 0) |
+| shelf-life rules (**not built**, no checker type) | a selected product has a missing or non-positive shelf life (Kitchen Roll 4-pack, 0) |
 | multiple / minimum quantity (ex-10, ex-16 T3) | a lane in scope has a missing or non-positive MOQ |
 | a rule that names one lane | that lane's lead time, price or MOQ is missing or implausible |
 | data changes (ex-15) | the base value of a `multiply_base_value` change is missing or implausible |
@@ -367,7 +402,7 @@ Cheap impossibility checks for the next families:
 | Family | Cheap check |
 |---|---|
 | maximum stock on arrival | pairwise with floors: for the same (product, warehouse, week), a maximum below an active minimum. In an arrival week, start stock ≥ end stock ≥ minimum > maximum (README line 172, `checker.py:234-241`). This is ex-12 T2 (max 30 days vs the active 45 days for snacks) → `rule_conflict`. INFERRED: a strong signal, not a full proof, because a product could get no arrival at all. |
-| quantity sum / multiple / minimum order size | `multiple_of m` with an active `line_max` 0 < max < m on the same line; a minimum order size above the planner's largest line |
+| quantity sum / multiple / minimum order size (**not built**) | `multiple_of m` with an active `line_max` 0 < max < m on the same line; a minimum order size above the planner's largest line |
 | capacity data change (ex-15) | the reduced capacity against the active floors, with the same sum as §10.3 |
 | lost-sales / cost caps | none without the solver |
 

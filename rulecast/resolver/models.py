@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 
 QUESTION, DATA_GAP, DECLINE = "question", "data_gap", "decline"
 # Bump when resolution semantics or the meaning of catalog fingerprint inputs change.
-RESOLVER_VERSION = 2
+RESOLVER_VERSION = 3
 
 REPLY_TYPES = {
     "invalid_draft": QUESTION,
@@ -20,6 +20,8 @@ REPLY_TYPES = {
     "data_implausible": DATA_GAP,
     "impossible_rule": DECLINE,
     "rule_conflict": QUESTION,
+    "quantifier_missing": QUESTION,
+    "undefined_measure": QUESTION,
 }
 
 
@@ -88,6 +90,7 @@ class Context:
     draft_key: str | None = None
     source_refs: tuple[str, ...] = ()
     problems: list[Problem] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # README rules applied while translating, for applied_defaults
 
     def fail(self, code: str, message: str, field: str = "", **extra) -> None:
         self.problems.append(Problem(
