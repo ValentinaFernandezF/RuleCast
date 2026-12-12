@@ -11,12 +11,18 @@ Replace the parts marked PLACEHOLDER when the pipeline is connected.
 
 import json
 import os
+import sqlite3
 import threading
+from contextlib import closing
+from datetime import date, timedelta
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from rulecast.agent import InputIssue, prepare_message, read_attachments
 
+ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = Path(os.environ.get("DB_PATH", ROOT / "challenge" / "data" / "db.sqlite"))
 WEB_DIR = Path(__file__).resolve().parent / "web"
 PORT = int(os.environ.get("PORT", "8000"))
 MAX_BODY_BYTES = 50 * 1024 * 1024
@@ -38,6 +44,36 @@ class State:
 
 
 STATE = State()
+
+
+@lru_cache(maxsize=1)
+def dashboard_data() -> dict:
+    """Read-only view of the kit data for the dashboard: weeks, products, stock, forecast, lanes."""
+    with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        settings = connection.execute("SELECT PlanningStart, PlanningWeeks FROM Settings").fetchone()
+        start = date.fromisoformat(settings["PlanningStart"])
+        weeks = [{"week": w, "monday": (start + timedelta(weeks=w - 1)).isoformat()}
+                 for w in range(1, settings["PlanningWeeks"] + 1)]
+        warehouses = [dict(row) for row in connection.execute("SELECT Id, Name, Capacity FROM Warehouse ORDER BY Id")]
+        suppliers = {row["Id"]: dict(row) for row in connection.execute("SELECT Id, Name, Country FROM Supplier")}
+        products = {row["Id"]: {**dict(row), "stock": {}, "forecast": {}, "lanes": []} for row in connection.execute(
+            "SELECT Id, SKU, Name, Category, ShelfLifeDays FROM Product ORDER BY Id")}
+        for row in connection.execute("SELECT ProductId, WarehouseId, Quantity FROM Stock"):
+            products[row["ProductId"]]["stock"][row["WarehouseId"]] = row["Quantity"]
+        for product in products.values():
+            product["forecast"] = {w["Id"]: [0] * len(weeks) for w in warehouses}
+        for row in connection.execute(
+                "SELECT f.ProductId, r.WarehouseId, f.Week, SUM(f.Quantity) AS Quantity "
+                "FROM Forecast f JOIN Retailer r ON r.Id = f.RetailerId GROUP BY 1, 2, 3"):
+            products[row["ProductId"]]["forecast"][row["WarehouseId"]][row["Week"] - 1] = row["Quantity"]
+        for row in connection.execute(
+                "SELECT SupplierId, ProductId, Price, LeadTimeWeeks, MinOrderQuantity FROM Supplier_Product"):
+            supplier = suppliers[row["SupplierId"]]
+            products[row["ProductId"]]["lanes"].append({
+                "supplier": supplier["Name"], "country": supplier["Country"], "price": row["Price"],
+                "lead_time_weeks": row["LeadTimeWeeks"], "min_order_quantity": row["MinOrderQuantity"]})
+    return {"weeks": weeks, "warehouses": warehouses, "products": list(products.values())}
 
 
 def _evidence_summary(read) -> str:
@@ -135,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/rules":
             with STATE.lock:
                 self.reply({"rules": list(STATE.rules)})
+        elif path == "/data":
+            self.reply(dashboard_data())
         elif path in ("/", "/index.html"):
             self.static("index.html")
         elif path.startswith("/web/"):

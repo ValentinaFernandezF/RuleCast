@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RuleCast – Planner Chat</title>
+  <title>RuleCast – Planning</title>
   <link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
@@ -12,45 +12,79 @@
       <span class="logo">R</span>
       <div>
         <h1>RuleCast</h1>
-        <p>Purchasing rules assistant</p>
+        <p>Purchase planning · weeks 1–13, 2027</p>
       </div>
     </div>
-    <button id="reset" class="ghost" type="button">New conversation</button>
   </header>
 
-  <main class="layout">
-    <section class="chat" aria-label="Chat">
-      <div id="messages" class="messages" aria-live="polite">
-        <div class="msg agent">
-          <div class="bubble">Hello! Tell me a purchasing rule, or attach a document (PDF, email, CSV or text) that contains one. I will propose how to apply it, and nothing changes until you approve.</div>
-        </div>
-      </div>
+  <main class="dashboard">
+    <div class="filters">
+      <label for="product">Product</label>
+      <select id="product"></select>
+    </div>
 
-      <form id="composer" class="composer">
-        <div id="chips" class="chips"></div>
-        <div class="row">
-          <label class="attach" title="Attach files">
-            <input id="file-input" type="file" multiple accept=".pdf,.eml,.csv,.txt" hidden>
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"/></svg>
-          </label>
-          <textarea id="text" rows="1" placeholder="Write a rule, e.g. Keep 30 days of safety stock for all drinks."></textarea>
-          <button id="send" class="primary" type="submit">Send</button>
+    <section class="tiles" id="tiles" aria-label="Key numbers"></section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-head">
+          <h2 id="chart-title">Weekly forecast</h2>
+          <div class="legend" id="legend"></div>
         </div>
-        <p class="hint">Enter to send · Shift+Enter for a new line · drop files anywhere</p>
-      </form>
+        <div class="chart" id="chart"></div>
+        <details class="table-view">
+          <summary>Show as table</summary>
+          <div id="chart-table"></div>
+        </details>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h2>Suppliers for this product</h2></div>
+        <div id="lanes"></div>
+        <div class="card-head spaced"><h2>Active rules</h2></div>
+        <div id="rules"></div>
+      </article>
     </section>
 
-    <aside class="side">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="rules" type="button">Active rules</button>
-        <button class="tab" data-tab="plan" type="button">Plan</button>
-      </div>
-      <div id="tab-rules" class="panel"></div>
-      <div id="tab-plan" class="panel" hidden></div>
-    </aside>
+    <article class="card">
+      <div class="card-head"><h2>All products</h2><span class="muted">Click a row to see its forecast</span></div>
+      <div class="scroll"><table id="products" class="data"></table></div>
+    </article>
   </main>
 
-  <div id="drop" class="drop" hidden>Drop files to attach</div>
+  <!-- Chat pop-up -->
+  <button id="chat-open" class="chat-fab" type="button" aria-label="Open chat">
+    <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z"/></svg>
+  </button>
+
+  <section id="chat" class="chat-pop" hidden aria-label="Chat with RuleCast">
+    <header class="chat-head">
+      <div>
+        <strong>RuleCast assistant</strong>
+        <span>Tell me a rule or attach a file</span>
+      </div>
+      <div class="chat-head-actions">
+        <button id="reset" class="icon-btn" type="button" title="New conversation">↺</button>
+        <button id="chat-close" class="icon-btn" type="button" title="Close">×</button>
+      </div>
+    </header>
+    <div id="messages" class="messages" aria-live="polite">
+      <div class="msg agent"><div class="bubble">Hello! Tell me a purchasing rule, or attach a document (PDF, email, CSV or text) that contains one. I will propose how to apply it, and nothing changes until you approve.</div></div>
+    </div>
+    <form id="composer" class="composer">
+      <div id="chips" class="chips"></div>
+      <div class="row">
+        <label class="attach" title="Attach files">
+          <input id="file-input" type="file" multiple accept=".pdf,.eml,.csv,.txt" hidden>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"/></svg>
+        </label>
+        <textarea id="text" rows="1" placeholder="e.g. Keep 30 days of safety stock for all drinks."></textarea>
+        <button id="send" class="primary" type="submit" aria-label="Send">➤</button>
+      </div>
+    </form>
+    <div id="drop" class="drop" hidden>Drop files to attach</div>
+  </section>
+
   <script src="/web/app.js"></script>
 </body>
 </html>
