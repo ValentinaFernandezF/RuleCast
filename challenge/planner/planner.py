@@ -47,6 +47,15 @@ class Data:
     lowest_price: dict[int, float]
     # Supplier and product pairs that the plan cannot use, with the reason
     skipped_lanes: list[dict] = field(default_factory=list)
+    capacity_by_week: dict = field(default_factory=dict)
+    price_by_week: dict = field(default_factory=dict)
+
+    def capacity_in_week(self, warehouse_id: int, week: int) -> int:
+        return self.capacity_by_week.get((warehouse_id, week), self.warehouses[warehouse_id]["capacity"])
+
+    def price_in_week(self, supplier_id: int, product_id: int, week: int) -> float:
+        return self.price_by_week.get((supplier_id, product_id, week), self.lanes[supplier_id, product_id]["price"])
+
 
 
 def load_data(database_path: str) -> Data:
