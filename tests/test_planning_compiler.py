@@ -49,6 +49,12 @@ class PlanningCompilerTests(unittest.TestCase):
         self.assertEqual([(o["SupplierId"], o["Quantity"]) for o in baseline["orders"]], [(1, 3)])
         self.assertEqual([(o["SupplierId"], o["Quantity"]) for o in changed["orders"]], [(2, 3)])
 
+    def test_order_can_build_safety_stock_even_with_no_demand(self):
+        data = scenario(demand={(1, 1, 1): 0, (1, 1, 2): 0})
+        floor = selected("floor", {"type": "end_stock_min", "items": [[1, 1, 2, 3]]})
+        plan = planner.solve(build_candidate_model(candidate(data, floor)), deterministic_time=1)
+        self.assertEqual([(o["SupplierId"], o["Quantity"]) for o in plan["orders"]], [(1, 3)])
+
     def test_exception_only_applies_strictly_below_the_start_stock_threshold(self):
         rule = selected("conditional", {"type": "line_max", "items": [[1, 1, 1, 1, 0, 2]]})
         for stock, expected in ((1, cp_model.OPTIMAL), (2, cp_model.INFEASIBLE)):

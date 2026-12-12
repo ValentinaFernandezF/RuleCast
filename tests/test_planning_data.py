@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resolver_helpers import DB, catalog, her_draft
 from rulecast.resolver import resolve
-from rulecast.planning import calculate_candidate
+from rulecast.planning import build_candidate_model, calculate_candidate
 from rulecast.planning.data import load_snapshot, prepare_data, DataPreparationError
 from rulecast.resolver.catalog import planner
 
@@ -74,6 +74,20 @@ class PlanningDataTests(unittest.TestCase):
         base = data.lanes[1, 1]["price"]
         self.assertAlmostEqual(data.price_in_week(1, 1, 5), base * 1.06)
         self.assertEqual(data.price_in_week(1, 1, 4), base)
+
+    def test_high_precision_price_multiplier_compiles_with_a_purchase_budget(self):
+        from rulecast.store import RuleStore
+        store = RuleStore(str(self.db))
+        store.add_pending(resolve(change("lane_price", "multiply_base_value", 1.000000000000001,
+                                         weeks=[1]), catalog()))
+        store.approve()
+        snapshot = store.resolution_snapshot()
+        active = snapshot["active_rules"]
+        budget = resolve(her_draft("ex-06 purchase budget"), catalog(), active)
+        candidate = calculate_candidate(snapshot, active, budget)
+        self.assertEqual(candidate.prepared_data.price_in_week(1, 1, 1),
+                         candidate.prepared_data.price_in_week(1, 1, 2))
+        self.assertEqual(build_candidate_model(candidate).cp_model.validate(), "")
 
     def test_demand_changes_recalculate_stock_floor(self):
         stock = resolve(her_draft("ex-01 safety stock"), catalog())

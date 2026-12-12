@@ -45,6 +45,7 @@ class CandidatePreparation:
     problems: tuple[Problem, ...] = ()
     refreshes: dict[str, ResolvedRule] = field(default_factory=dict)
     prepared_data: planner.Data | None = None
+    effective_catalog: Catalog | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,9 @@ def prepare_resolved_rules(selected_rules: Iterable[SelectedRule], catalog: Cata
         if resolved is None or not resolved.is_current(fingerprint):
             refreshed, issues = resolve_rule(selected.draft_rule, catalog, catalog_fingerprint=fingerprint)
             if issues:
+                if selected.origin == "active":
+                    issues = tuple(replace(p, message=f"Active rule {selected.rule_id}: {p.message}",
+                                           affected=(*p.affected, selected.rule_id)) for p in issues)
                 problems.extend(issues)
                 continue
             if (resolved is not None and selected.origin == "active"
@@ -194,7 +198,8 @@ def calculate_candidate(
         return CandidatePreparation(captured_snapshot, effective.rules, removed_ids, stage="data_prepared",
                                     problems=effective.problems,
                                     refreshes=effective.refreshes if effective.ok else {},
-                                    prepared_data=values.data if effective.ok else None)
+                                    prepared_data=values.data if effective.ok else None,
+                                    effective_catalog=values.catalog)
     return CandidatePreparation(captured_snapshot, rules, removed_ids)
 
 

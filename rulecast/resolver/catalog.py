@@ -1,6 +1,6 @@
 """Read-only planning data for the resolver, loaded through the kit's planner."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -85,6 +85,7 @@ class Catalog:
     demand_13: dict[tuple[int, int], int]
     first_arrival: dict[int, int | None]
     issues: tuple[DataIssue, ...] = ()
+    weekly_price_issues: dict[int, tuple[DataIssue, ...]] = field(default_factory=dict)
 
     def issues_of(self, table: str, field: str) -> dict[tuple[int, ...], DataIssue]:
         return {issue.key: issue for issue in self.issues if issue.table == table and issue.field == field}

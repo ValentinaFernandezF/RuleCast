@@ -7,8 +7,8 @@ from rulecast.agent import build_briefing, prepare_message, read_attachments
 from rulecast.agent.briefing import BriefingError
 from rulecast.agent.intake import InputIssue
 from rulecast.agent.interpreter import interpret
-from rulecast.planning import prepare_resolved_rules, select_rule_set
-from rulecast.resolver import Resolution, check_resolution, resolve
+from rulecast.planning import CandidatePreparation, calculate_candidate, prepare_resolved_rules, select_rule_set
+from rulecast.resolver import Catalog, Resolution, check_resolution, resolve
 from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION
 from rulecast.store import ConversationStore, RuleStore
 
@@ -28,6 +28,7 @@ class MessageResult:
     resolution: Resolution | None = None
     interpretation: object = None
     issue: object = None
+    candidate: CandidatePreparation | None = None
 
 
 # Reply type and texts.
@@ -99,14 +100,11 @@ def kept_rules(active, resolution: Resolution, catalog) -> tuple[tuple, tuple]:
     change = Resolution(removes=resolution.removes) if resolution.removes else None
     selected = select_rule_set(active, change)
     prepared = prepare_resolved_rules(selected, catalog)
-    owner = {rule.draft_rule["draft_key"]: rule.rule_id for rule in selected}  # a key used by two approved messages names the later rule
-    return prepared.rules, tuple(replace(p, message=f"Active rule {owner[p.draft_key]}: {p.message}",
-                                         affected=(owner[p.draft_key],)) if p.draft_key in owner else p
-                                 for p in prepared.problems)
+    return prepared.rules, prepared.problems
 
 
-def solver_conflicts(resolution: Resolution, catalog, kept) -> tuple:
-    """Hook for the solver conflict check (docs/RESOLVER.md §10.6); returns no problems until the compiler exists."""
+def solver_conflicts(candidate: CandidatePreparation) -> tuple:
+    """Hook for a future feasibility check on the prepared candidate."""
     return ()
 
 
@@ -139,7 +137,7 @@ def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=No
     return context
 
 
-def handle_message(body, *, database_path, catalog, model=None, client=None, step=None) -> MessageResult:
+def handle_message(body, *, database_path, catalog=None, model=None, client=None, step=None) -> MessageResult:
     """Run one planner message; never solves, approves or activates anything."""
     step = step or (lambda name, data: nullcontext(_Quiet()))
     rules, conversation = RuleStore(str(database_path)), ConversationStore(str(database_path))
@@ -165,19 +163,30 @@ def handle_message(body, *, database_path, catalog, model=None, client=None, ste
                            issue.code, issue.field or "")
         return MessageResult(reply, interpretation=interpretation, issue=issue)
     draft = interpretation.draft
+    candidate = None
     with step("resolver and checks", draft) as span:
-        try:  # stored rules that do not load or select (ValueError, incl. RuleSelectionError) must not fail the call
-            active = rules.list_active()
+        try:
+            # Use the request snapshot rather than a potentially stale caller catalog.
+            scenario = rules.resolution_snapshot()
+            catalog = Catalog.from_snapshot(scenario["catalog"])
+            active = scenario["active_rules"]
             resolution = resolve(draft, catalog, active, set(briefing.payload["sources"]))
-            kept, unresolved = kept_rules(active, resolution, catalog)
+            if resolution.ok:
+                candidate = calculate_candidate(scenario, active, resolution)
+                resolution = replace(resolution, problems=candidate.problems)
+                if resolution.ok:
+                    catalog = candidate.effective_catalog
+                    kept = tuple(r for r in candidate.rules if r.origin == "active")
+                    adds = tuple(r.resolved_rule for r in candidate.rules if r.origin == "proposed")
+                    resolution = check_resolution(replace(resolution, adds=adds), catalog, kept,
+                                                  data=candidate.prepared_data)
         except ValueError as error:
             reply = _ask_again(conversation, snapshot, prepared.text, read, "load the active rules", error,
                                getattr(error, "code", "rule_store_error"))
             span.update(output=reply, level="ERROR")
             return MessageResult(reply, draft, interpretation=interpretation, issue=error)
-        resolution = check_resolution(replace(resolution, problems=resolution.problems + unresolved), catalog, kept)
         if resolution.ok:
-            resolution = replace(resolution, problems=tuple(solver_conflicts(resolution, catalog, kept)))
+            resolution = replace(resolution, problems=tuple(solver_conflicts(candidate)))
         reply = reply_for(resolution, catalog)
         span.update(output={"reply": reply, "problems": [p.code for p in resolution.problems]},
                     level="DEFAULT" if resolution.ok else "WARNING")
@@ -186,7 +195,8 @@ def handle_message(body, *, database_path, catalog, model=None, client=None, ste
     waiting = _clarification(reply["type"], resolution.problems) if reply["type"] in (QUESTION, DATA_GAP) else None
     conversation.save(_update(snapshot.context, prepared.text, reply, waiting, read, draft),
                       expected_revision=snapshot.revision)
-    return MessageResult(reply, draft, resolution, interpretation)
+    return MessageResult(reply, draft, resolution, interpretation,
+                         candidate=candidate if resolution.ok else None)
 
 
 def _ask_again(conversation, snapshot, text, read, what: str, error, code: str, field: str = "") -> dict:

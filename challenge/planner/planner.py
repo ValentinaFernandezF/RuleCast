@@ -13,17 +13,24 @@ The README explains each cost and each constraint in words.
 
 import argparse
 import json
-import math
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
+from fractions import Fraction
 
 from ortools.sat.python import cp_model
 
 # The solver works with whole numbers, so euros are multiplied by this factor.
 MONEY_SCALE = 1000
+SPEND_SCALE = 1_000_000
+SPEND_TOLERANCE = Fraction(1, SPEND_SCALE)
 # Each unit in stock after the last week is worth this share of the lowest price.
 REMAINING_STOCK_VALUE = 0.8
+
+
+def spend_price_units(price: float | Fraction) -> int:
+    """Convert a unit price to integer millionths of a euro."""
+    return round(Fraction(str(price)) * SPEND_SCALE)
 
 
 @dataclass
@@ -55,6 +62,11 @@ class Data:
 
     def price_in_week(self, supplier_id: int, product_id: int, week: int) -> float:
         return self.price_by_week.get((supplier_id, product_id, week), self.lanes[supplier_id, product_id]["price"])
+
+    def order_quantity_limit(self, supplier_id: int, product_id: int, warehouse_id: int, order_week: int) -> int:
+        arrival = order_week + self.lanes[supplier_id, product_id]["lead_time_weeks"]
+        # A delivery can only serve this week's demand or remain in stock.
+        return self.demand[product_id, warehouse_id, arrival] + self.capacity_in_week(warehouse_id, arrival)
 
 
 
@@ -146,11 +158,6 @@ def build_model(data: Data) -> Model:
     quantity, line_ordered, order_placed = {}, {}, {}
     start_stock, end_stock, lost_sales = {}, {}, {}
     last_week = data.weeks[-1]
-    average_weekly_demand = {
-        (product_id, warehouse_id): sum(data.demand[product_id, warehouse_id, week] for week in data.weeks) / len(data.weeks)
-        for product_id in data.products for warehouse_id in data.warehouses
-    }
-
     for (supplier_id, product_id), lane in data.lanes.items():
         for warehouse_id in data.warehouses:
             for week in data.weeks:
@@ -158,7 +165,7 @@ def build_model(data: Data) -> Model:
                 if week + lane["lead_time_weeks"] > last_week:
                     continue
                 key = (supplier_id, product_id, warehouse_id, week)
-                largest_order = math.ceil(average_weekly_demand[product_id, warehouse_id] * 22) + lane["min_order_quantity"]
+                largest_order = data.order_quantity_limit(*key)
                 quantity[key] = model.new_int_var(0, largest_order, f"quantity_{key}")
                 line_ordered[key] = model.new_bool_var(f"line_ordered_{key}")
                 # An order line is either zero or at least the minimum order quantity.

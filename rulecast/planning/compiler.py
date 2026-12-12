@@ -4,6 +4,8 @@ import math
 from fractions import Fraction
 from typing import TYPE_CHECKING, Iterable
 
+from ortools.sat.python import cp_model
+
 from rulecast.resolver.catalog import planner
 
 if TYPE_CHECKING:
@@ -44,21 +46,29 @@ def _compile_spend(model: planner.Model, check: dict, data: planner.Data) -> Non
     filters = tuple(check.get(field) for field in ("suppliers", "products", "warehouses", "weeks"))
     allowed = tuple(None if values is None else set(values) for values in filters)
     terms = [
-        (variable, Fraction(str(data.price_in_week(supplier, product, week))))
+        (variable, planner.spend_price_units(data.price_in_week(supplier, product, week)),
+         data.order_quantity_limit(supplier, product, warehouse, week))
         for (supplier, product, warehouse, week), variable in model.quantity.items()
         if all(values is None or value in values
                for value, values in zip((supplier, product, warehouse, week), allowed))
     ]
-    # Keep the effective prices exact for hard limits, even when they have more
-    # decimal places than the model's objective scale.
-    scale = math.lcm(*(price.denominator for _, price in terms))
-    total = sum(variable * int(price * scale) for variable, price in terms)
+    if any(price < 0 for _, price, _ in terms):
+        raise ValueError("A spending rule cannot use negative purchase prices.")
+    maximum = sum(price * quantity_limit for _, price, quantity_limit in terms)
     limit = Fraction(str(check["value"]))
-    tolerance = Fraction(1, 1_000_000)  # Matches the challenge checker.
-    if operator == "<=":
-        model.cp_model.add(total <= math.floor((limit + tolerance) * scale))
-    else:
-        model.cp_model.add(total >= math.ceil((limit - tolerance) * scale))
+    tolerance = planner.SPEND_TOLERANCE
+    scale = planner.SPEND_SCALE
+    bound = (math.floor((limit + tolerance) * scale) if operator == "<="
+             else math.ceil((limit - tolerance) * scale))
+    if (operator == "<=" and bound >= maximum) or (operator == ">=" and bound <= 0):
+        return
+    if (operator == "<=" and bound < 0) or (operator == ">=" and bound > maximum):
+        model.cp_model.add(False)
+        return
+    if maximum > cp_model.INT_MAX // 2 or any(price > cp_model.INT_MAX // 2 for _, price, _ in terms):
+        raise ValueError("The scaled spending expression exceeds the CP-SAT integer range.")
+    total = sum(variable * price for variable, price, _ in terms)
+    model.cp_model.add(total <= bound if operator == "<=" else total >= bound)
 
 
 def compile_rules(model: planner.Model, resolved_rules: Iterable["SelectedRule"], data: planner.Data) -> None:
