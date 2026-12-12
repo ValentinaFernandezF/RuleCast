@@ -29,7 +29,7 @@ result.change_set       # a proposal: the id of the pending change set
 | 4 | model | `interpret(briefing, model, client)` | `ModelIssue` (timeout, rate limit, service error, schema mismatch, …) → `question` "please send it again" |
 | 5 | active rules and resolver | `RuleStore.list_active()`, `resolve(draft, catalog, active, briefing source ids)`, `kept_rules(active, resolution, catalog)` (the planner engine's `select_rule_set` + `prepare_resolved_rules`, `docs/RESOLVER.md` §3) | problems are normal results; a `ValueError` from the store or a `RuleSelectionError` from the engine → `question` "please send it again", with the error's `code` (or `rule_store_error`) |
 | 6 | checks | `check_resolution(resolution + problems of kept rules, catalog, kept)` (`docs/RESOLVER.md` §10) | problems are normal results |
-| 7 | solve (hook) | `solver_conflicts(candidate, database_path, solve)`, only when there is no problem so far → `rulecast/plans.py` `solve_candidate()` (§6) | its problems replace the resolution's: `unsupported_rule`, `impossible_rule`, `rule_conflict`, `no_plan`, `plan_check_failed` |
+| 7 | solve (hook) | `solver_conflicts(candidate, database_path, solve)`, only when there is no problem so far → `rulecast/solving.py` `solve_candidate()` (§6) | its problems replace the resolution's: `unsupported_rule`, `impossible_rule`, `rule_conflict`, `no_plan`, `plan_check_failed` |
 | 8 | reply | `reply_for(resolution, catalog)` (§2, §3) | – |
 | 9 | pending proposal | `RuleStore.add_pending(resolution, planner text, file names)` if the reply is a proposal (it discards an older pending proposal itself) | – |
 | 10 | conversation | `ConversationStore.save(context, expected_revision=...)`, always last (§4) | `StaleConversationState` is raised: someone else changed the conversation during the call |
@@ -144,7 +144,7 @@ Fields as defined in `rulecast/store/conversation.py:9-17` and validated by `rul
 
 `scripts/eval_cases.py` calls `handle_message` for each turn. In a turn that expects a proposal, it answers a question or data gap like the test script: with `if_question` when the type is allowed and the text contains the `mention` words, otherwise with the default answer from `challenge/tests/scoring.json`, at most `MAX_QUESTIONS_PER_TURN` times. A proposal is approved with `RuleStore.approve()` (stand-in for `POST /approve`). Non-proposal turns count as matched when the type is expected and `contains_words(text, mention)` holds; `contains_words` and `MAX_QUESTIONS_PER_TURN` are imported from `challenge/tests/run_tests.py`. Not copied from the test script: skipping the next turn when a proposal came back instead of an expected question.
 
-## 6. Server, solve and plans (`rulecast/server.py`, `rulecast/plans.py`)
+## 6. Server, solve and plans (`rulecast/server.py`, `rulecast/solving.py`)
 
 `python -m rulecast.server` (root `Dockerfile`) reads `DB_PATH` and `PORT`; one call runs at a time (a lock).
 
@@ -174,6 +174,13 @@ An exception in a call is printed; `/message` then answers a `question` "please 
 **Explanation (`explain`).** Activated rules with their summaries, removed rules, order lines and cost (checker cost) before and after.
 
 **Time per call (INFERRED, not measured with rules).** Model up to about 60 s (one retry possible), one solve about 75–90 s, a conflict search at most about 105 s more: under 300 s.
+
+### Tracing (only with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`)
+
+- One Langfuse **session per case**: every `POST /reset` starts a new session id `case-<time>`; all later calls belong to it.
+- One trace per call, named by turn: `T1 message`, `T1 approve`, `T2 message`, ...
+- `message`: briefing, the OpenAI call, "resolver and checks", and "solve" with a **plan summary** (`plans.summary()`): order lines, cost, the checker's cost parts, lost sales, solver status and seconds, lines per order week, orders/lines/units per supplier. The orders themselves are not traced.
+- `approve`: activated and removed rules, the active rule ids, the plan summary before and after, and the explanation.
 
 ## 7. Not done yet
 

@@ -1,4 +1,4 @@
-"""Plans: solve a candidate with its rules, verify it with the kit checker, explain it (docs/MESSAGE.md §6)."""
+"""Solving: solve a candidate with its rules, verify it with the kit checker, find conflicts, explain and summarize a plan (docs/MESSAGE.md §6)."""
 
 from pathlib import Path
 import sys
@@ -19,7 +19,25 @@ CONFLICT_BUDGET_SECONDS = 90.0  # all runs of one conflict search together
 
 def _plan(result: dict, data, orders_check: dict, text: str = "") -> dict:
     return {"orders": result["orders"], "cost": orders_check["cost"], "status": result["status"],
-            "seconds": result["seconds"], "explanation": text}
+            "seconds": result["seconds"], "explanation": text,
+            "cost_parts": {k: round(v, 2) for k, v in orders_check["cost_parts"].items()},
+            "lost_sales_units": orders_check["lost_sales_units"]}
+
+
+def summary(plan: dict, catalog) -> dict:
+    """A plan at a glance (for tracing): lines per order week, orders and units per supplier, cost parts."""
+    weeks, suppliers = {}, {}
+    for line in plan["orders"]:
+        weeks[line["OrderWeek"]] = weeks.get(line["OrderWeek"], 0) + 1
+        name = catalog.suppliers[line["SupplierId"]]["name"]
+        entry = suppliers.setdefault(name, {"orders": set(), "lines": 0, "units": 0})
+        entry["orders"].add((line["WarehouseId"], line["OrderWeek"]))
+        entry["lines"] += 1
+        entry["units"] += line["Quantity"]
+    return {"order_lines": len(plan["orders"]), "cost": round(plan["cost"], 2), "cost_parts": plan.get("cost_parts"),
+            "lost_sales_units": plan.get("lost_sales_units"), "solver": f"{plan.get('status')} {plan.get('seconds')} s",
+            "lines_per_order_week": dict(sorted(weeks.items())),
+            "suppliers": {name: {**v, "orders": len(v["orders"])} for name, v in sorted(suppliers.items())}}
 
 
 def basic_plan(database_path) -> dict:

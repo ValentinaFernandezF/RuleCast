@@ -47,10 +47,10 @@ A proposal is made only with a solved plan that passes `challenge/tests/checker.
 | Rule store | `rulecast/store/rules.py` `RuleStore` | built | both |
 | Conversation store | `rulecast/store/conversation.py` `ConversationStore` | built | teammate |
 | Compiler (checks → CP-SAT) | `rulecast/planning/compiler.py` `compile_rules()`: every checker check type (end/start stock min, maximum on arrival, line max, multiple, order size min, sums of spend/quantity/orders hard or soft, lost sales max, cost max) | built | teammate (base), me (other types) |
-| Solve with rules | `rulecast/plans.py` `solve_candidate()`: `build_candidate_model()` + kit `planner.solve()` | built | me |
-| Plan verification | `rulecast/plans.py` `verify()`: kit `check_plan()` with the rules' checks and `data_changes()` | built | me |
-| Solver conflict check | `rulecast/message.py` `solver_conflicts()` → `rulecast/plans.py` `_conflict()`: feasibility runs per active rule | built | me |
-| Explanation / plan diff | `rulecast/plans.py` `explain()`: activated/removed rules, order lines and cost before/after | built (template) | me |
+| Solve with rules | `rulecast/solving.py` `solve_candidate()`: `build_candidate_model()` + kit `planner.solve()` | built | me |
+| Plan verification | `rulecast/solving.py` `verify()`: kit `check_plan()` with the rules' checks and `data_changes()` | built | me |
+| Solver conflict check | `rulecast/message.py` `solver_conflicts()` → `rulecast/solving.py` `_conflict()`: feasibility runs per active rule | built | me |
+| Explanation / plan diff | `rulecast/solving.py` `explain()`: activated/removed rules, order lines and cost before/after | built (template) | me |
 | HTTP server and root `Dockerfile` | `rulecast/server.py` `Service`; plan store `rulecast/store/plans.py` (`rulecast_plan`) | built, not yet run | me |
 | Eval script | `scripts/eval_cases.py` (calls `handle_message`, Langfuse traces) | built | me |
 
