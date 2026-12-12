@@ -118,7 +118,7 @@ def _rule_problems(rule: dict, ctx: Context) -> bool:
 
 
 def resolve_rule(rule: dict, catalog) -> tuple[ResolvedRule | None, tuple]:
-    """Resolve one draft rule from scratch; stored rules are re-resolved this way on every use."""
+    """Resolve a new draft, or refresh a stored rule with outdated resolution inputs."""
     ctx = Context(catalog, rule.get("draft_key"), tuple(rule.get("source_refs", ())))
     if _rule_problems(rule, ctx):
         return None, tuple(ctx.problems)
@@ -140,7 +140,7 @@ def resolve_rule(rule: dict, catalog) -> tuple[ResolvedRule | None, tuple]:
     checks, defaults, summary = built
     scope_ids = {dim: sorted(selected) for dim, selected in ids.items()}
     return ResolvedRule(rule["draft_key"], family.name, summary, scope_ids, weeks, checks, defaults,
-                        ctx.source_refs, rule), ()
+                        ctx.source_refs, rule, catalog_fingerprint=catalog.fingerprint()), ()
 
 
 def resolve(draft: dict, catalog, active_rules=(), evidence_ids=None) -> Resolution:

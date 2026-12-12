@@ -5,6 +5,9 @@ from dataclasses import dataclass
 import json
 import sqlite3
 
+from rulecast.resolver.models import ResolvedRule
+from rulecast.resolver.serialization import dump_resolved_rule, load_resolved_rule
+
 TABLES = ("rulecast_rule", "rulecast_change_set")
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS rulecast_change_set ("
@@ -13,7 +16,7 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS rulecast_rule ("
     " row INTEGER PRIMARY KEY AUTOINCREMENT, rule_id TEXT UNIQUE, change_set INTEGER NOT NULL,"
     " status TEXT NOT NULL, planner_text TEXT NOT NULL, files TEXT NOT NULL, draft_rule TEXT NOT NULL,"
-    " summary TEXT NOT NULL, replaces TEXT NOT NULL, replaced_by TEXT)",
+    " summary TEXT NOT NULL, replaces TEXT NOT NULL, replaced_by TEXT, resolved_rule TEXT)",
 )
 PENDING, ACTIVE, REPLACED, REMOVED, DISCARDED, APPROVED = (
     "pending", "active", "replaced", "removed", "discarded", "approved")
@@ -29,6 +32,8 @@ class StoredRule:
     summary: str
     replaces: tuple[str, ...]
     replaced_by: str | None
+    # NULL is permitted only for rows that predate the additive migration.
+    resolved_rule: ResolvedRule | None = None
 
 
 @dataclass(frozen=True)
@@ -38,13 +43,19 @@ class ApprovedChange:
 
 
 class RuleStore:
-    """add_pending -> approve -> list_active; reset empties everything. Stores draft rules, not units."""
+    """Persist original drafts and versioned resolved requirements, pending until approval."""
 
     def __init__(self, database_path: str):
         self.database_path = str(database_path)
         with self._connect() as connection:
+            # Serialize initialization so two callers cannot race the ADD COLUMN.
+            connection.execute("BEGIN IMMEDIATE")
             for statement in _SCHEMA:
                 connection.execute(statement)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(rulecast_rule)")}
+            if "resolved_rule" not in columns:
+                # Preserve all old rules/statuses; the engine must refresh NULL results.
+                connection.execute("ALTER TABLE rulecast_rule ADD COLUMN resolved_rule TEXT")
 
     @contextmanager
     def _connect(self):
@@ -59,6 +70,8 @@ class RuleStore:
             raise ValueError("A resolution with problems cannot become pending.")
         if not resolution.adds and not resolution.removes:
             raise ValueError("A change set needs at least one rule to add or remove.")
+        # Validate all additions before discarding an earlier pending proposal.
+        additions = [(rule, dump_resolved_rule(rule)) for rule in resolution.adds]
         files = json.dumps(list(files))
         with self._connect() as connection:
             connection.execute("UPDATE rulecast_change_set SET status = ? WHERE status = ?", (DISCARDED, PENDING))
@@ -66,12 +79,13 @@ class RuleStore:
             change_set = connection.execute(
                 "INSERT INTO rulecast_change_set (status, planner_text, files, removes) VALUES (?, ?, ?, ?)",
                 (PENDING, planner_text, files, json.dumps([r.rule_id for r in resolution.removes]))).lastrowid
-            for rule in resolution.adds:
+            for rule, resolved_json in additions:
                 connection.execute(
-                    "INSERT INTO rulecast_rule (change_set, status, planner_text, files, draft_rule, summary, replaces)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO rulecast_rule "
+                    "(change_set, status, planner_text, files, draft_rule, summary, replaces, resolved_rule)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (change_set, PENDING, planner_text, files, json.dumps(rule.draft_rule, sort_keys=True),
-                     rule.summary, "[]"))
+                     rule.summary, "[]", resolved_json))
         return change_set
 
     def approve(self) -> ApprovedChange | None:
@@ -105,9 +119,16 @@ class RuleStore:
     def list_active(self) -> list[StoredRule]:
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM rulecast_rule WHERE status = ? ORDER BY row", (ACTIVE,)).fetchall()
-        return [StoredRule(row["rule_id"], row["status"], row["planner_text"], tuple(json.loads(row["files"])),
-                           json.loads(row["draft_rule"]), row["summary"], tuple(json.loads(row["replaces"])),
-                           row["replaced_by"]) for row in rows]
+        result = []
+        for row in rows:
+            draft = json.loads(row["draft_rule"])
+            resolved = load_resolved_rule(row["resolved_rule"]) if row["resolved_rule"] is not None else None
+            if resolved is not None and (resolved.draft_rule != draft or resolved.summary != row["summary"]):
+                raise ValueError(f"Stored rule {row['rule_id']} has inconsistent draft/resolution data.")
+            result.append(StoredRule(
+                row["rule_id"], row["status"], row["planner_text"], tuple(json.loads(row["files"])),
+                draft, row["summary"], tuple(json.loads(row["replaces"])), row["replaced_by"], resolved))
+        return result
 
     def reset(self) -> None:
         """Empty the store; ids restart at R1. Restoring the kit data is the server's job."""

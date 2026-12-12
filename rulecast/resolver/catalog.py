@@ -1,6 +1,8 @@
 """Read-only planning data for the resolver, loaded through the kit's planner."""
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -25,6 +27,26 @@ class Catalog:
     @property
     def last_week(self) -> int:
         return self.weeks[-1]
+
+    def fingerprint(self) -> str:
+        """Identify the inputs consumed by the current resolver, not a solved plan.
+
+        Tuple-keyed mappings become sorted rows so the digest is independent of
+        dictionary insertion order. Rule-store writes do not affect this digest.
+        Extend these inputs/version when new resolution semantics need more data.
+        """
+        payload = {
+            "weeks": self.weeks,
+            "products": sorted(self.products.items()),
+            "suppliers": sorted(self.suppliers.items()),
+            "warehouses": sorted(self.warehouses.items()),
+            "lanes": [(s, p, lane) for (s, p), lane in sorted(self.lanes.items())],
+            "skipped_lanes": sorted(self.skipped_lanes),
+            "demand_13": [(p, w, units) for (p, w), units in sorted(self.demand_13.items())],
+            "first_arrival": sorted(self.first_arrival.items()),
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return sha256(encoded.encode("utf-8")).hexdigest()
 
     @classmethod
     def load(cls, database_path: str) -> "Catalog":

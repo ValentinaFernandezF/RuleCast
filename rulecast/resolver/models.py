@@ -3,6 +3,8 @@
 from dataclasses import asdict, dataclass, field
 
 QUESTION, DATA_GAP, DECLINE = "question", "data_gap", "decline"
+# Bump when resolution semantics or the meaning of catalog fingerprint inputs change.
+RESOLVER_VERSION = 1
 
 REPLY_TYPES = {
     "invalid_draft": QUESTION,
@@ -41,6 +43,14 @@ class ResolvedRule:
     applied_defaults: tuple[str, ...]
     source_refs: tuple[str, ...]
     draft_rule: dict
+    catalog_fingerprint: str | None = None
+    resolver_version: int = RESOLVER_VERSION
+
+    def is_current(self, catalog_fingerprint: str) -> bool:
+        """Check reusable resolution inputs; this does not prove plan feasibility."""
+        return (self.catalog_fingerprint is not None
+                and self.catalog_fingerprint == catalog_fingerprint
+                and self.resolver_version == RESOLVER_VERSION)
 
 
 @dataclass(frozen=True)

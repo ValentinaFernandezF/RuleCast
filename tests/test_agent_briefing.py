@@ -7,10 +7,10 @@ import json
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 
 from rulecast.agent import BriefingError, build_briefing, prepare_message, read_attachments
+from rulecast.resolver import Catalog, resolve
 from rulecast.store import ConversationStore, RuleStore
 
 
@@ -25,6 +25,10 @@ class BriefingTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.database = Path(self.directory.name) / "db.sqlite"
         shutil.copyfile(KIT / "data/db.sqlite", self.database)
+
+    def closure_resolution(self):
+        draft = json.loads((ROOT / "tests/fixtures/resolver_drafts/ex-07-t1.json").read_text())
+        return resolve(draft, Catalog.load(str(self.database)))
 
     def message(self, text="Do not order from Wiszelka in weeks 4 through 6.", files=(), context=None):
         payload = {
@@ -101,11 +105,8 @@ class BriefingTests(unittest.TestCase):
 
     def test_loads_only_active_rules_from_store(self):
         rules = RuleStore(self.database)
-        rule = SimpleNamespace(
-            draft_rule={"kind": "constraint", "draft_key": "closure"},
-            summary="Wiszelka closure weeks 4 through 6",
-        )
-        resolution = SimpleNamespace(problems=[], adds=[rule], removes=[])
+        resolution = self.closure_resolution()
+        rule = resolution.adds[0]
         rules.add_pending(resolution, planner_text="Close Wiszelka.")
         pending = build_briefing(self.message(), database_path=self.database)
         self.assertEqual(pending.payload["active_rules"], [])
@@ -170,8 +171,9 @@ class BriefingTests(unittest.TestCase):
         store.save({"messages": [{"role": "planner", "text": "OLD REQUEST"}]},
                    expected_revision=0)
         rules = RuleStore(self.database)
-        rule = SimpleNamespace(draft_rule={"draft_key": "old"}, summary="OLD RULE")
-        rules.add_pending(SimpleNamespace(problems=[], adds=[rule], removes=[]))
+        resolution = self.closure_resolution()
+        old_summary = resolution.adds[0].summary
+        rules.add_pending(resolution)
         rules.approve()
         store.reset()
         rules.reset()
@@ -180,7 +182,7 @@ class BriefingTests(unittest.TestCase):
         self.assertEqual(briefing.payload["conversation"]["messages"], [])
         request = json.dumps(briefing.to_request("test-model"))
         self.assertNotIn("OLD REQUEST", request)
-        self.assertNotIn("OLD RULE", request)
+        self.assertNotIn(old_summary, request)
 
     def test_extraction_issues_are_visible_and_citable(self):
         prepared = prepare_message({

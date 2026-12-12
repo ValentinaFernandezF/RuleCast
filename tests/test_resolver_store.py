@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resolver_helpers import DB, assert_checks_equal, case_turn, catalog, fixture, her_draft  # noqa: E402
-from rulecast.resolver import resolve, resolve_rule  # noqa: E402
+from rulecast.resolver import resolve  # noqa: E402
 from rulecast.store import RuleStore  # noqa: E402
 
 KIT_TABLES = ("Product", "Supplier", "Supplier_Product", "Warehouse", "Retailer", "Stock", "Purchase_Order",
@@ -43,9 +43,10 @@ class StoreTestCase(unittest.TestCase):
         want = case_turn(case_id, turn)["after_approval"]["rules"]
         self.assertEqual(len(active), len(want), f"{case_id} T{turn}: number of active rules")
         for stored, case_rule in zip(active, want):
-            resolved, problems = resolve_rule(stored.draft_rule, catalog())
-            self.assertEqual(problems, ())
-            assert_checks_equal(self, resolved.checks, case_rule["checks"], f"{case_id} T{turn} {stored.rule_id}")
+            self.assertIsNotNone(stored.resolved_rule)
+            self.assertTrue(stored.resolved_rule.is_current(catalog().fingerprint()))
+            assert_checks_equal(self, stored.resolved_rule.checks, case_rule["checks"],
+                                f"{case_id} T{turn} {stored.rule_id}")
 
 
 class MultiTurnCasesTest(StoreTestCase):
@@ -89,15 +90,18 @@ class RuleStoreTest(StoreTestCase):
         self.assertEqual(self.store.list_active(), [])
         self.assertEqual(self.run_turn(her_draft("ex-02 closure")).added, ("R1",))
 
-    def test_stored_rule_is_the_draft_rule(self):
+    def test_stored_rule_preserves_both_draft_and_complete_resolution(self):
         draft = her_draft("ex-01 safety stock")
+        expected = resolve(draft, catalog()).adds[0]
         self.run_turn(draft, "Keep 30 days of safety stock for all drinks.")
         stored = self.store.list_active()[0]
         self.assertEqual(stored.draft_rule, draft["operations"][0]["rules"][0])
         self.assertEqual(stored.planner_text, "Keep 30 days of safety stock for all drinks.")
+        self.assertEqual(stored.resolved_rule, expected)
         with closing(sqlite3.connect(self.db)) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(rulecast_rule)")}
         self.assertFalse({"items", "checks", "units"} & columns)
+        self.assertIn("resolved_rule", columns)
 
     def test_resolution_with_problems_cannot_become_pending(self):
         draft = her_draft("ex-02 closure")
