@@ -171,10 +171,10 @@ def build_model(data: Data) -> Model:
 
     for product_id in data.products:
         product_lanes = [lane_key for lane_key in data.lanes if lane_key[1] == product_id]
-        for warehouse_id, warehouse in data.warehouses.items():
+        for warehouse_id in data.warehouses:
             for week in data.weeks:
                 key = (product_id, warehouse_id, week)
-                end_stock[key] = model.new_int_var(0, warehouse["capacity"], f"end_stock_{key}")
+                end_stock[key] = model.new_int_var(0, data.capacity_in_week(warehouse_id, week), f"end_stock_{key}")
                 lost_sales[key] = model.new_int_var(0, data.demand[key], f"lost_sales_{key}")
                 previous_stock = end_stock[product_id, warehouse_id, week - 1] if week > 1 else data.stock[product_id, warehouse_id]
                 new_arrivals = sum(
@@ -189,12 +189,14 @@ def build_model(data: Data) -> Model:
                 model.add(lost_sales[key] <= data.demand[key] * stock_is_empty)
                 model.add(end_stock[key] == 0).only_enforce_if(stock_is_empty)
 
-    for warehouse_id, warehouse in data.warehouses.items():
+    for warehouse_id in data.warehouses:
         for week in data.weeks:
-            model.add(sum(end_stock[product_id, warehouse_id, week] for product_id in data.products) <= warehouse["capacity"])
+            model.add(sum(end_stock[product_id, warehouse_id, week] for product_id in data.products)
+                      <= data.capacity_in_week(warehouse_id, week))
 
     cost_terms = (
-        [round(data.lanes[key[0], key[1]]["price"] * MONEY_SCALE) * variable for key, variable in quantity.items()]
+        [round(data.price_in_week(supplier, product, week) * MONEY_SCALE) * variable
+         for (supplier, product, _, week), variable in quantity.items()]
         + [round(data.suppliers[key[0]]["order_cost"] * MONEY_SCALE) * variable for key, variable in order_placed.items()]
         + [round(data.products[key[0]]["storage_cost"] * MONEY_SCALE) * variable for key, variable in end_stock.items()]
         + [round(data.products[key[0]]["shortage_cost"] * MONEY_SCALE) * variable for key, variable in lost_sales.items()]
