@@ -1,0 +1,62 @@
+{
+ "schema_version": "1.0",
+ "operations": [
+  {
+   "action": "add",
+   "rules": [
+    {
+     "draft_key": "closure",
+     "kind": "constraint",
+     "scope": {
+      "products": {
+       "kind": "all"
+      },
+      "suppliers": {
+       "kind": "match",
+       "field": "name",
+       "values": [
+        "Castorella Alimentos"
+       ]
+      },
+      "warehouses": {
+       "kind": "all"
+      }
+     },
+     "time": {
+      "basis": "order_week",
+      "selection": {
+       "kind": "week_range",
+       "from_week": 2,
+       "to_week": 4
+      },
+      "start_policy": "planning_start"
+     },
+     "measure": "order_line_quantity",
+     "aggregation": {
+      "mode": "per_line",
+      "group_by": []
+     },
+     "bound": {
+      "operator": "<=",
+      "amount": {
+       "value": 0,
+       "unit": "units"
+      }
+     },
+     "conditions": [],
+     "strength": {
+      "mode": "hard"
+     },
+     "source_refs": [
+      "planner_message"
+     ]
+    }
+   ],
+   "source_refs": [
+    "planner_message"
+   ]
+  }
+ ],
+ "data_facts": [],
+ "unresolved": []
+}
