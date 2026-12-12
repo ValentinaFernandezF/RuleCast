@@ -1,6 +1,6 @@
 """Read-only planning data for the resolver, loaded through the kit's planner."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -85,6 +85,7 @@ class Catalog:
     demand_13: dict[tuple[int, int], int]
     first_arrival: dict[int, int | None]
     issues: tuple[DataIssue, ...] = ()
+    weekly_price_issues: dict[int, tuple[DataIssue, ...]] = field(default_factory=dict)
     planning_start: str | None = None  # ISO date of week 1's Monday (Settings.PlanningStart)
 
     def issues_of(self, table: str, field: str) -> dict[tuple[int, ...], DataIssue]:
@@ -147,7 +148,7 @@ class Catalog:
             leads = [lane["lead_time_weeks"] for (_, p), lane in lanes.items() if p == product]
             first[product] = 1 + min(leads) if leads else None
         return cls(weeks, products, suppliers, warehouses, lanes, skipped, demand, first, find_issues(rows),
-                   rows["Settings"][0]["PlanningStart"])
+                   planning_start=rows["Settings"][0]["PlanningStart"])
 
     @classmethod
     def load(cls, database_path: str) -> "Catalog":

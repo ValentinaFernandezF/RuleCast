@@ -9,7 +9,7 @@ import math
 
 from rulecast.resolver import Catalog
 from rulecast.store import RuleStore
-from rulecast.resolver.catalog import planner
+from rulecast.resolver.catalog import find_issues, planner
 
 
 class DataPreparationError(ValueError):
@@ -32,6 +32,10 @@ def _number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise DataPreparationError("Data changes require finite numeric values.")
     return Fraction(str(value))
+
+
+def _price(value):
+    return planner.spend_price_units(value) / planner.SPEND_SCALE
 
 
 def prepare_data(snapshot, resolved_rules=(), confirmed_facts=()):
@@ -84,11 +88,11 @@ def prepare_data(snapshot, resolved_rules=(), confirmed_facts=()):
             key = (s, p)
             if key in lanes:
                 raise DataPreparationError("A new supplier/product lane already exists.")
-            price = _number(change["price_euros"])
+            price = _price(_number(change["price_euros"]))
             lead, minimum = _number(change["lead_time_weeks"]), _number(change["min_order_quantity"])
             if price <= 0 or lead < 1 or minimum < 1 or lead.denominator != 1 or minimum.denominator != 1:
                 raise DataPreparationError("A lane needs positive price and whole positive lead time and MOQ.")
-            lane = {"SupplierId": s, "ProductId": p, "Price": float(price),
+            lane = {"SupplierId": s, "ProductId": p, "Price": price,
                     "LeadTimeWeeks": int(lead), "MinOrderQuantity": int(minimum)}
             lanes[key] = lane
             base_lanes[key] = deepcopy(lane)
@@ -126,12 +130,14 @@ def prepare_data(snapshot, resolved_rules=(), confirmed_facts=()):
                 if operation != "set" and base is None:
                     raise DataPreparationError("Cannot multiply a missing base value.")
                 result = value if operation == "set" else _number(base) * value
+                if field == "lane_price":
+                    result = _price(result)
                 if result <= 0 or (field != "lane_price" and result.denominator != 1):
                     raise DataPreparationError("Lane values must be positive; lead time and MOQ must be whole.")
                 for t in rule.weeks:
                     assign((field, s, p, t), result)
                     if field == "lane_price":
-                        prices[s, p, t] = float(result)
+                        prices[s, p, t] = result
                 if field != "lane_price":
                     lane[column] = int(result)
         else:
@@ -139,14 +145,27 @@ def prepare_data(snapshot, resolved_rules=(), confirmed_facts=()):
     for key, value in assignments.items():
         if key[0] == "warehouse_demand":
             demand[key[1:]] = value
+    for lane in rows["Supplier_Product"]:
+        if lane["Price"] is not None:
+            lane["Price"] = _price(lane["Price"])
     effective_catalog = Catalog.from_snapshot(rows)
+    weekly_price_issues = {}
+    for week in sorted({t for _, _, t in prices}):
+        weekly_rows = [{**lane, "Price": prices.get((s, p, week), lane["Price"])}
+                       for (s, p), lane in lanes.items()]
+        weekly_price_issues[week] = tuple(
+            issue for issue in find_issues({**rows, "Supplier_Product": weekly_rows})
+            if issue.table == "Supplier_Product" and issue.field == "Price")
     effective_catalog = replace(effective_catalog, demand_13={
-        (p, w): sum(demand[p, w, t] for t in weeks) for p in base_catalog.products for w in warehouses})
+        (p, w): sum(demand[p, w, t] for t in weeks) for p in base_catalog.products for w in warehouses},
+        weekly_price_issues=weekly_price_issues)
     products = {r["Id"]: {"name": r["Name"], "category": r["Category"],
                 "storage_cost": r["StorageCost"], "shortage_cost": r["ShortageCost"]} for r in rows["Product"]}
     usable, skipped, lowest = {}, [], {}
     for (s, p), lane in lanes.items():
-        lowest[p] = min(lowest.get(p, float("inf")), prices.get((s, p, weeks[-1]), lane["Price"]))
+        final_price = prices.get((s, p, weeks[-1]), lane["Price"])
+        if final_price is not None:
+            lowest[p] = min(lowest.get(p, final_price), final_price)
         if lane["LeadTimeWeeks"] is None:
             skipped.append({"SupplierId": s, "ProductId": p, "reason": "lead time is missing"})
         else:

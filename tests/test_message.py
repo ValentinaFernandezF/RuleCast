@@ -150,6 +150,7 @@ class HandleMessageTest(unittest.TestCase):
         result = self.send(FakeModel(self, her_draft("ex-02 closure")), "Do not order from Wiszelka in weeks 4-6.")
         self.assertEqual(result.reply["type"], "proposal")
         self.assertEqual((self.pending_rules(), self.store.list_active()), (1, []))
+        self.assertEqual(result.candidate.rules[0].resolved_rule, result.resolution.adds[0])
         context = self.context()
         self.assertEqual([m["role"] for m in context["messages"]], ["planner", "agent"])
         self.assertIsNone(context["pending_request"])
@@ -212,7 +213,7 @@ class HandleMessageTest(unittest.TestCase):
         self.assert_asks_again(result, "rule_store_error")
 
     def test_rule_selection_error_asks_to_send_again(self):
-        with patch("rulecast.message.select_rule_set", side_effect=RuleSelectionError("invalid_rule", "bad rule")):
+        with patch("rulecast.planning.engine.select_rule_set", side_effect=RuleSelectionError("invalid_rule", "bad rule")):
             result = self.send(FakeModel(self, her_draft("ex-02 closure")), "Do not order from Wiszelka in weeks 4-6.")
         self.assert_asks_again(result, "invalid_rule")
 
@@ -227,6 +228,32 @@ class HandleMessageTest(unittest.TestCase):
         self.assertNotEqual(result.reply["type"], "proposal")
         self.assertIn("No Such Product 1 l", result.reply["text"])
         self.assertIn("Active rule R1", result.reply["text"])
+        self.assertEqual(self.pending_rules(), 0)
+
+    def test_capacity_override_is_used_when_checking_a_new_stock_floor(self):
+        draft = her_draft("ex-15 capacity overlay")
+        change = draft["operations"][0]["rules"][0]
+        change["change"] = {"field": "warehouse_capacity", "operation": "set", "value": 0}
+        self.store.add_pending(resolve(draft, catalog()))
+        self.store.approve()
+
+        model = FakeModel(self, her_draft("ex-01 safety stock"))
+        result = self.send(model, "Keep safety stock for all drinks.")
+        self.assertEqual(result.reply["type"], "decline")
+        self.assertTrue(any(p.code == "impossible_rule" and p.value["capacity"] == 0
+                            for p in result.resolution.problems))
+        self.assertIsNone(result.candidate)
+        self.assertEqual(self.pending_rules(), 0)
+
+    def test_capacity_decrease_conflicts_with_an_active_stock_floor(self):
+        self.approve("ex-01 safety stock")
+        draft = her_draft("ex-15 capacity overlay")
+        draft["operations"][0]["rules"][0]["change"] = {
+            "field": "warehouse_capacity", "operation": "set", "value": 0}
+        result = self.send(FakeModel(self, draft), "Set warehouse capacity to zero.")
+        self.assertEqual(result.reply["type"], "question")
+        self.assertTrue(any(p.code == "rule_conflict" and p.affected == ("R1",)
+                            for p in result.resolution.problems))
         self.assertEqual(self.pending_rules(), 0)
 
     def test_invalid_body_is_declined_without_a_turn(self):

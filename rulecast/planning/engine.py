@@ -7,7 +7,10 @@ from typing import Iterable, Literal
 from rulecast.resolver.models import Removal, Resolution, ResolvedRule
 from rulecast.store.rules import ACTIVE, StoredRule
 from rulecast.resolver import Catalog, resolve_rule
+from rulecast.resolver.catalog import planner
 from rulecast.resolver.models import Problem
+
+from .compiler import compile_rules
 
 
 class RuleSelectionError(ValueError):
@@ -41,7 +44,8 @@ class CandidatePreparation:
     stage: Literal["rules_selected", "rules_resolved", "data_prepared"] = field(default="rules_selected", kw_only=True)
     problems: tuple[Problem, ...] = ()
     refreshes: dict[str, ResolvedRule] = field(default_factory=dict)
-    prepared_data: object = None
+    prepared_data: planner.Data | None = None
+    effective_catalog: Catalog | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,9 @@ def prepare_resolved_rules(selected_rules: Iterable[SelectedRule], catalog: Cata
         if resolved is None or not resolved.is_current(fingerprint):
             refreshed, issues = resolve_rule(selected.draft_rule, catalog, catalog_fingerprint=fingerprint)
             if issues:
+                if selected.origin == "active":
+                    issues = tuple(replace(p, message=f"Active rule {selected.rule_id}: {p.message}",
+                                           affected=(*p.affected, selected.rule_id)) for p in issues)
                 problems.extend(issues)
                 continue
             if (resolved is not None and selected.origin == "active"
@@ -191,5 +198,17 @@ def calculate_candidate(
         return CandidatePreparation(captured_snapshot, effective.rules, removed_ids, stage="data_prepared",
                                     problems=effective.problems,
                                     refreshes=effective.refreshes if effective.ok else {},
-                                    prepared_data=values.data if effective.ok else None)
+                                    prepared_data=values.data if effective.ok else None,
+                                    effective_catalog=values.catalog)
     return CandidatePreparation(captured_snapshot, rules, removed_ids)
+
+
+def build_candidate_model(candidate: CandidatePreparation) -> planner.Model:
+    """Build and compile a fresh CP-SAT model from a successful preparation."""
+    if candidate.problems:
+        raise RuleSelectionError("candidate_has_problems", "Resolve the candidate's problems before building its model.")
+    if candidate.prepared_data is None:
+        raise RuleSelectionError("missing_prepared_data", "Prepare the candidate from a catalog snapshot first.")
+    model = planner.build_model(candidate.prepared_data)
+    compile_rules(model, candidate.rules, candidate.prepared_data)
+    return model

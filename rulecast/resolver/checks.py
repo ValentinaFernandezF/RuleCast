@@ -4,7 +4,7 @@ from dataclasses import replace
 from fractions import Fraction
 import math
 
-from .catalog import MISSING
+from .catalog import MISSING, planner
 from .models import Context, Resolution
 from .resolve import resolve_rule
 from .translate import exact, format_weeks
@@ -19,9 +19,12 @@ def _stored(issue) -> str:
 
 # Data gaps: only values the new rule's checks read, only for the ids it resolved.
 
-def _warehouse_gaps(rule, ctx: Context) -> None:
+def _warehouse_gaps(rule, ctx: Context, data) -> None:
     bad = ctx.catalog.issues_of("Warehouse", "Capacity")
     for warehouse in rule.scope_ids["warehouses"]:
+        weeks = {t for _, w, t, _ in rule.checks[0]["items"] if w == warehouse}
+        if data is not None and weeks and all((warehouse, t) in data.capacity_by_week for t in weeks):
+            continue
         if (warehouse,) in bad:
             issue, name = bad[warehouse,], ctx.catalog.warehouses[warehouse]["name"]
             ctx.fail(_code(issue), f"Warehouse {name}: the capacity is {_stored(issue)} in the data, so I cannot "
@@ -29,7 +32,7 @@ def _warehouse_gaps(rule, ctx: Context) -> None:
                      "Warehouse.Capacity", entity={"type": "warehouse", "name": name}, value=issue.value)
 
 
-def _stock_floor_gaps(rule, ctx: Context) -> None:
+def _stock_floor_gaps(rule, ctx: Context, data) -> None:
     catalog = ctx.catalog
     for product in rule.scope_ids["products"]:
         if catalog.first_arrival[product] is not None:
@@ -41,10 +44,10 @@ def _stock_floor_gaps(rule, ctx: Context) -> None:
         ctx.fail("data_missing", f"{name}: {cause}, so I cannot tell from which week its stock can be refilled. "
                                  "What is the lead time?", "Supplier_Product.LeadTimeWeeks",
                  entity={"type": "product", "name": name}, candidates=tuple(suppliers), affected=(name,))
-    _warehouse_gaps(rule, ctx)
+    _warehouse_gaps(rule, ctx, data)
 
 
-def _line_cap_gaps(rule, ctx: Context) -> None:
+def _line_cap_gaps(rule, ctx: Context, data) -> None:
     catalog, ids = ctx.catalog, rule.scope_ids
     if exact(rule.draft_rule["bound"]["amount"]["value"]) == 0 or len(ids["suppliers"]) != 1 or len(ids["products"]) != 1:
         return  # a closure, or a group of lanes: a lane without a lead time cannot be ordered anyway
@@ -56,10 +59,15 @@ def _line_cap_gaps(rule, ctx: Context) -> None:
                  entity={"type": "supplier", "name": supplier}, affected=(product,))
 
 
-def _spend_cap_gaps(rule, ctx: Context) -> None:
+def _spend_cap_gaps(rule, ctx: Context, data) -> None:
     catalog, ids = ctx.catalog, rule.scope_ids
     minimum = rule.draft_rule["bound"]["operator"] == ">="
-    for (supplier, product), issue in sorted(catalog.issues_of("Supplier_Product", "Price").items()):
+    base = tuple(catalog.issues_of("Supplier_Product", "Price").values())
+    issues = dict.fromkeys(issue for t in rule.weeks for issue in catalog.weekly_price_issues.get(t, base)
+                           if issue.key not in catalog.lanes
+                           or t + catalog.lanes[issue.key]["lead_time_weeks"] <= catalog.last_week)
+    for issue in issues:
+        supplier, product = issue.key
         if supplier in ids["suppliers"] and product in ids["products"] and (minimum or issue.kind == MISSING):
             s_name, p_name = catalog.suppliers[supplier]["name"], catalog.products[product]["name"]
             ctx.fail(_code(issue), f"{s_name} x {p_name}: the price is {_stored(issue)} in the data "
@@ -68,7 +76,7 @@ def _spend_cap_gaps(rule, ctx: Context) -> None:
                      affected=(p_name,))
 
 
-def _moq_gaps(rule, ctx: Context) -> None:
+def _moq_gaps(rule, ctx: Context, data) -> None:
     """Multiples and minimum order sizes interact with the minimum order quantity of every lane in scope."""
     catalog, ids = ctx.catalog, rule.scope_ids
     for (supplier, product), issue in sorted(catalog.issues_of("Supplier_Product", "MinOrderQuantity").items()):
@@ -80,7 +88,7 @@ def _moq_gaps(rule, ctx: Context) -> None:
                      entity={"type": "supplier", "name": s_name}, value=issue.value, affected=(p_name,))
 
 
-def _missing_price_gaps(rule, ctx: Context) -> None:
+def _missing_price_gaps(rule, ctx: Context, data) -> None:
     """A maximum on total cost reads every price; like a spend maximum, only a missing price stops it (D6)."""
     for (supplier, product), issue in sorted(ctx.catalog.issues_of("Supplier_Product", "Price").items()):
         if issue.kind == MISSING:
@@ -97,21 +105,29 @@ GAPS = {"stock_floor": _stock_floor_gaps, "start_stock_floor": _stock_floor_gaps
 
 # Impossibility without the solver.
 
-def largest_order(catalog, supplier: int, product: int, warehouse: int) -> int:
-    """The planner's upper bound of one order line (challenge/planner/planner.py:140-152)."""
-    average = catalog.demand_13[product, warehouse] / len(catalog.weeks)
-    return math.ceil(average * 22) + catalog.lanes[supplier, product]["min_order_quantity"]
-
-
-def _minimum_spend(rule, ctx: Context) -> None:
+def _minimum_spend(rule, ctx: Context, data) -> None:
     if rule.family != "spend_cap" or rule.draft_rule["bound"]["operator"] != ">=":
         return
     catalog, ids = ctx.catalog, rule.scope_ids
-    most = sum(Fraction(str(lane["price"])) * largest_order(catalog, s, p, w)
-               for (s, p), lane in catalog.lanes.items() if s in ids["suppliers"] and p in ids["products"]
-               for w in ids["warehouses"] for t in rule.weeks if t + lane["lead_time_weeks"] <= catalog.last_week)
+    most = 0
+    for (s, p), lane in catalog.lanes.items():
+        if s not in ids["suppliers"] or p not in ids["products"]:
+            continue
+        for w in ids["warehouses"]:
+            for t in rule.weeks:
+                arrival = t + lane["lead_time_weeks"]
+                if arrival > catalog.last_week:
+                    continue
+                capacity = data.capacity_in_week(w, arrival) if data else catalog.warehouses[w]["capacity"]
+                price = data.price_in_week(s, p, t) if data else lane["price"]
+                if capacity is None or capacity < 0 or price is None or price < 0:
+                    return  # Without these data we cannot prove an upper bound.
+                # Catalog-only callers lack weekly demand. The horizon total is a safe upper bound.
+                quantity = data.order_quantity_limit(s, p, w, t) if data else capacity + catalog.demand_13[p, w]
+                most += planner.spend_price_units(price) * quantity
+    most = Fraction(most, planner.SPEND_SCALE)
     wanted = exact(rule.checks[0]["value"])
-    if wanted > most:
+    if wanted > most + planner.SPEND_TOLERANCE:
         ctx.fail("impossible_rule", f"At most {float(most):,.2f} euros can be spent on the selected order lines "
                                     f"in order weeks {format_weeks(rule.weeks)}, so a minimum of "
                                     f"{float(wanted):,.2f} euros is impossible.", "bound.amount", value=float(most))
@@ -140,7 +156,7 @@ def _over(needed: dict, capacity: dict) -> dict[int, tuple[int, int]]:
     """Per warehouse over capacity: the first week with the most units needed, and those units."""
     worst = {}
     for (w, t), units in sorted(needed.items()):
-        if w in capacity and units > capacity[w] and units > worst.get(w, (0, 0))[1]:
+        if (w, t) in capacity and units > capacity[w, t] and units > worst.get(w, (0, 0))[1]:
             worst[w] = (t, units)
     return worst
 
@@ -165,20 +181,29 @@ def _largest_days(rule, capacity: dict, catalog, *others: dict) -> int | None:
     return low if low >= 0 else None
 
 
-def _capacity(resolution: Resolution, catalog, active) -> list:
+def _capacity(resolution: Resolution, catalog, active, data) -> list:
     new = [r for r in resolution.adds if r.family == "stock_floor"]
-    if not new:
+    changes = [r for r in resolution.adds if r.family == "data_change"
+               and r.draft_rule["change"]["field"] == "warehouse_capacity"] if data is not None else []
+    if not new and not changes:
         return []
     bad = catalog.issues_of("Warehouse", "Capacity")
-    capacity = {w: row["capacity"] for w, row in catalog.warehouses.items() if (w,) not in bad}
+    capacity = {(w, t): row["capacity"] for w, row in catalog.warehouses.items()
+                for t in catalog.weeks if (w,) not in bad}
+    if data is not None:
+        capacity.update(data.capacity_by_week)
+    if not new:
+        changed_weeks = {(w, t) for r in changes for w in r.scope_ids["warehouses"] for t in r.weeks}
+        capacity = {key: limit for key, limit in capacity.items() if key in changed_weeks}
     new_floors, old_floors = _floors(new), {}
     raisers = {}  # (product, warehouse, week) -> active rules with a floor there
     for rule_id, summary, rule in active:
         for key, units in _floors([rule]).items():
             old_floors[key] = max(old_floors.get(key, 0), units)
             raisers.setdefault(key, []).append((rule_id, summary, units))
-    ctx = Context(catalog, new[0].draft_key if len(new) == 1 else None,
-                  tuple(dict.fromkeys(ref for rule in new for ref in rule.source_refs)))
+    causes = new + changes
+    ctx = Context(catalog, causes[0].draft_key if len(causes) == 1 else None,
+                  tuple(dict.fromkeys(ref for rule in causes for ref in rule.source_refs)))
     days_rule = [r for r in new if r.draft_rule["bound"]["amount"]["unit"] != "units"]
     others = _floors([r for r in new if r not in days_rule])
     alone, together = _needed(new_floors), _needed(new_floors, old_floors)
@@ -187,10 +212,10 @@ def _capacity(resolution: Resolution, catalog, active) -> list:
         most = _largest_days(days_rule[0], capacity, catalog, others) if len(days_rule) == 1 else None
         name = catalog.warehouses[w]["name"]
         ctx.fail("impossible_rule", f"{name} would need {units:,} units at the end of week {t} for this rule, but "
-                                    f"holds at most {capacity[w]:,} units."
+                                    f"holds at most {capacity[w, t]:,} units."
                  + (f" At most {most} days of stock fit." if most is not None else ""), "Warehouse.Capacity",
                  entity={"type": "warehouse", "name": name},
-                 value={"week": t, "needed": units, "capacity": capacity[w], "largest_days": most})
+                 value={"week": t, "needed": units, "capacity": capacity[w, t], "largest_days": most})
     for w, (t, units) in sorted(conflict.items()):
         if w in impossible:
             continue
@@ -199,12 +224,13 @@ def _capacity(resolution: Resolution, catalog, active) -> list:
         rules = sorted(rules, key=lambda r: (len(r[0]), r[0]))  # R2 before R10
         most = _largest_days(days_rule[0], capacity, catalog, others, old_floors) if len(days_rule) == 1 else None
         name = catalog.warehouses[w]["name"]
+        details = f" (this rule alone needs {alone.get((w, t), 0):,})." if new else "."
         ctx.fail("rule_conflict", f"Together with the active rules {', '.join(r for r, _ in rules)}, {name} would "
-                                  f"need {units:,} units at the end of week {t}, but holds at most {capacity[w]:,} "
-                                  f"units (this rule alone needs {alone.get((w, t), 0):,})."
+                                  f"need {units:,} units at the end of week {t}, but holds at most {capacity[w, t]:,} "
+                                  f"units{details}"
                  + (f" At most {most} days of stock fit next to them." if most is not None else ""),
                  "Warehouse.Capacity", entity={"type": "warehouse", "name": name},
-                 value={"week": t, "needed": units, "capacity": capacity[w], "largest_days": most},
+                 value={"week": t, "needed": units, "capacity": capacity[w, t], "largest_days": most},
                  candidates=tuple(f"{r}: {s}" for r, s in rules), affected=tuple(r for r, _ in rules))
     return ctx.problems
 
@@ -261,7 +287,7 @@ def _max_below_min(resolution: Resolution, catalog, active) -> list:
     return ctx.problems
 
 
-def check_resolution(resolution: Resolution, catalog, kept_rules=()) -> Resolution:
+def check_resolution(resolution: Resolution, catalog, kept_rules=(), *, data: planner.Data | None = None) -> Resolution:
     """Append data-gap, impossibility and conflict problems for the new rules; collects all, never stops early.
 
     kept_rules: the active rules the change keeps, already resolved (rulecast.message.kept_rules)."""
@@ -269,8 +295,8 @@ def check_resolution(resolution: Resolution, catalog, kept_rules=()) -> Resoluti
     problems = []
     for rule in resolution.adds:
         ctx = Context(catalog, rule.draft_key, rule.source_refs)
-        GAPS.get(rule.family, lambda *_: None)(rule, ctx)  # data_change has no data-gap check
-        _minimum_spend(rule, ctx)
+        GAPS.get(rule.family, lambda *_: None)(rule, ctx, data)  # data_change has no data-gap check
+        _minimum_spend(rule, ctx, data)
         problems += ctx.problems
-    problems += _capacity(resolution, catalog, active) + _max_below_min(resolution, catalog, active)
+    problems += _capacity(resolution, catalog, active, data) + _max_below_min(resolution, catalog, active)
     return replace(resolution, problems=resolution.problems + tuple(problems))

@@ -13,17 +13,24 @@ The README explains each cost and each constraint in words.
 
 import argparse
 import json
-import math
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
+from fractions import Fraction
 
 from ortools.sat.python import cp_model
 
 # The solver works with whole numbers, so euros are multiplied by this factor.
 MONEY_SCALE = 1000
+SPEND_SCALE = 1_000_000
+SPEND_TOLERANCE = Fraction(1, SPEND_SCALE)
 # Each unit in stock after the last week is worth this share of the lowest price.
 REMAINING_STOCK_VALUE = 0.8
+
+
+def spend_price_units(price: float | Fraction) -> int:
+    """Convert a unit price to integer millionths of a euro."""
+    return round(Fraction(str(price)) * SPEND_SCALE)
 
 
 @dataclass
@@ -55,6 +62,11 @@ class Data:
 
     def price_in_week(self, supplier_id: int, product_id: int, week: int) -> float:
         return self.price_by_week.get((supplier_id, product_id, week), self.lanes[supplier_id, product_id]["price"])
+
+    def order_quantity_limit(self, supplier_id: int, product_id: int, warehouse_id: int, order_week: int) -> int:
+        arrival = order_week + self.lanes[supplier_id, product_id]["lead_time_weeks"]
+        # A delivery can only serve this week's demand or remain in stock.
+        return self.demand[product_id, warehouse_id, arrival] + self.capacity_in_week(warehouse_id, arrival)
 
 
 
@@ -146,11 +158,6 @@ def build_model(data: Data) -> Model:
     quantity, line_ordered, order_placed = {}, {}, {}
     start_stock, end_stock, lost_sales = {}, {}, {}
     last_week = data.weeks[-1]
-    average_weekly_demand = {
-        (product_id, warehouse_id): sum(data.demand[product_id, warehouse_id, week] for week in data.weeks) / len(data.weeks)
-        for product_id in data.products for warehouse_id in data.warehouses
-    }
-
     for (supplier_id, product_id), lane in data.lanes.items():
         for warehouse_id in data.warehouses:
             for week in data.weeks:
@@ -158,7 +165,7 @@ def build_model(data: Data) -> Model:
                 if week + lane["lead_time_weeks"] > last_week:
                     continue
                 key = (supplier_id, product_id, warehouse_id, week)
-                largest_order = math.ceil(average_weekly_demand[product_id, warehouse_id] * 22) + lane["min_order_quantity"]
+                largest_order = data.order_quantity_limit(*key)
                 quantity[key] = model.new_int_var(0, largest_order, f"quantity_{key}")
                 line_ordered[key] = model.new_bool_var(f"line_ordered_{key}")
                 # An order line is either zero or at least the minimum order quantity.
@@ -171,10 +178,10 @@ def build_model(data: Data) -> Model:
 
     for product_id in data.products:
         product_lanes = [lane_key for lane_key in data.lanes if lane_key[1] == product_id]
-        for warehouse_id, warehouse in data.warehouses.items():
+        for warehouse_id in data.warehouses:
             for week in data.weeks:
                 key = (product_id, warehouse_id, week)
-                end_stock[key] = model.new_int_var(0, warehouse["capacity"], f"end_stock_{key}")
+                end_stock[key] = model.new_int_var(0, data.capacity_in_week(warehouse_id, week), f"end_stock_{key}")
                 lost_sales[key] = model.new_int_var(0, data.demand[key], f"lost_sales_{key}")
                 previous_stock = end_stock[product_id, warehouse_id, week - 1] if week > 1 else data.stock[product_id, warehouse_id]
                 new_arrivals = sum(
@@ -189,12 +196,14 @@ def build_model(data: Data) -> Model:
                 model.add(lost_sales[key] <= data.demand[key] * stock_is_empty)
                 model.add(end_stock[key] == 0).only_enforce_if(stock_is_empty)
 
-    for warehouse_id, warehouse in data.warehouses.items():
+    for warehouse_id in data.warehouses:
         for week in data.weeks:
-            model.add(sum(end_stock[product_id, warehouse_id, week] for product_id in data.products) <= warehouse["capacity"])
+            model.add(sum(end_stock[product_id, warehouse_id, week] for product_id in data.products)
+                      <= data.capacity_in_week(warehouse_id, week))
 
     cost_terms = (
-        [round(data.lanes[key[0], key[1]]["price"] * MONEY_SCALE) * variable for key, variable in quantity.items()]
+        [round(data.price_in_week(supplier, product, week) * MONEY_SCALE) * variable
+         for (supplier, product, _, week), variable in quantity.items()]
         + [round(data.suppliers[key[0]]["order_cost"] * MONEY_SCALE) * variable for key, variable in order_placed.items()]
         + [round(data.products[key[0]]["storage_cost"] * MONEY_SCALE) * variable for key, variable in end_stock.items()]
         + [round(data.products[key[0]]["shortage_cost"] * MONEY_SCALE) * variable for key, variable in lost_sales.items()]
