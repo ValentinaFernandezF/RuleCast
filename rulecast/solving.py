@@ -15,6 +15,7 @@ import checker  # noqa: E402
 
 FEASIBILITY_SECONDS = 15.0  # one feasibility-only run of the conflict search
 CONFLICT_BUDGET_SECONDS = 90.0  # all runs of one conflict search together
+BASIC_PLAN_SECONDS = 90.0
 
 
 def _plan(result: dict, data, orders_check: dict, text: str = "") -> dict:
@@ -41,9 +42,11 @@ def summary(plan: dict, catalog) -> dict:
 
 
 def basic_plan(database_path) -> dict:
-    """The plan without rules (computed once by the server)."""
+    """The plan without rules, bounded by elapsed as well as deterministic time."""
     data = planner.load_data(str(database_path))
-    result = planner.solve(planner.build_model(data))
+    result = planner.solve(planner.build_model(data), wall_time_limit=BASIC_PLAN_SECONDS)
+    if result is None:
+        raise RuntimeError(f"No basic plan was found within the {BASIC_PLAN_SECONDS:g}-second limit.")
     verified = checker.check_plan(checker.load_data(str(database_path)), result["orders"])
     return _plan(result, data, verified, f"Basic plan without rules: {len(result['orders'])} order lines, "
                                          f"cost {verified['cost']:,.2f} euros.")

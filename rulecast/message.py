@@ -7,7 +7,7 @@ from rulecast.agent import build_briefing, prepare_message, read_attachments
 from rulecast.agent.briefing import BriefingError
 from rulecast.agent.intake import InputIssue
 from rulecast.agent.interpreter import interpret
-from rulecast.solving import solve_candidate, summary
+from rulecast import solving
 from rulecast.planning import CandidatePreparation, calculate_candidate, prepare_resolved_rules, select_rule_set
 from rulecast.resolver import Catalog, Resolution, check_resolution, resolve
 from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION
@@ -112,7 +112,7 @@ def solver_conflicts(candidate: CandidatePreparation, database_path, solve: bool
     check_plan -> decline. Without solve: no problems, no plan."""
     if not solve:
         return (), None
-    return solve_candidate(candidate, database_path)
+    return solving.solve_candidate(candidate, database_path)
 
 
 # The whole message.
@@ -199,7 +199,7 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
             with step("solve", {"solve": solve}) as solve_span:
                 problems, plan = solver_conflicts(candidate, database_path, solve)
                 solve_span.update(output={"problems": [p.code for p in problems],
-                                          "plan": plan and summary(plan, catalog)})
+                                          "plan": plan and solving.summary(plan, catalog)})
             resolution = replace(resolution, problems=tuple(problems))
         reply = reply_for(resolution, catalog)
         span.update(output={"reply": reply, "problems": [p.code for p in resolution.problems]},

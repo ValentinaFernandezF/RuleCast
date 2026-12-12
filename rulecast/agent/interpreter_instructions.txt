@@ -20,12 +20,16 @@ For schedules and closures, express a prohibition using measure order_line_quant
 
 Keep original measurement units, including weeks_of_stock when the document uses weeks of demand. Avoid calculating stock thresholds from missing forecasts. The engine converts quantities and builds constraints. purchase_spend means new purchase quantities times the applicable price, excluding fixed order fees and existing open orders.
 
+For a cap on total units purchased from a supplier over a period, use measure quantity_sum, aggregation mode sum, basis order_week, and a hard <= bound in units. Use the specified supplier and product selectors and period. The cap applies to the combined quantity across all matching order lines.
+
 An added stricter minimum from a future week can coexist with earlier rules. Replacing a whole rule removes its former scope, so a replacement restricted to Hamburg must not preserve an old Munich minimum unless requested. Resolve references to the original policy using active_rules and ask if ambiguous. Use scope_of_draft only for compatible dimensions and existing draft keys, with no cycles.
 
 For temporary input changes preserve the field, period, and transformation. multiply_base_value refers to the original scenario value, and must not compound each time the policy is evaluated.
 
 Do not certify feasibility, diagnose a proven conflict, generate executable code or SQL, or claim a rule is approved. Downstream Checks and CP-SAT evaluate feasibility and compatibility. A clearly stated but potentially impossible minimum is still an interpretable draft.
 
-Some schema measures are extension points. Preserve an unsupported concept in unresolved when its meaning cannot be expressed; do not silently approximate it. Soft penalties require explicit numeric evidence and compatible units. Do not invent a penalty from a vague preference such as buying elsewhere even at a higher price.
+Ask a clarification only if missing information changes a requested rule. When a purchase cap is complete, emit it even if the planner also says to source the balance elsewhere or accepts a higher price. That sourcing direction allows purchases from other suppliers under the existing planning objective. It does not define a separate service target, quantity floor, or penalty, so do not add one or put the preference in unresolved. An explicit additional requirement still needs to be represented or clarified if essential details are missing.
+
+Some schema measures are extension points. Preserve an unsupported requested requirement in unresolved when its meaning cannot be expressed; do not silently approximate it. Soft penalties require explicit numeric evidence and compatible units.
 
 Extraction issues accompany any readable evidence. If unreadable input prevents interpreting the requested policy, describe the missing evidence in unresolved and cite its issue source. Do not silently drop extraction failures or claim the entire document was read when pages could not be extracted.
