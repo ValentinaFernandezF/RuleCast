@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RuleCast – Planner Chat</title>
+  <link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">R</span>
+      <div>
+        <h1>RuleCast</h1>
+        <p>Purchasing rules assistant</p>
+      </div>
+    </div>
+    <button id="reset" class="ghost" type="button">New conversation</button>
+  </header>
+
+  <main class="layout">
+    <section class="chat" aria-label="Chat">
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="msg agent">
+          <div class="bubble">
+            <p>Hello! Tell me a purchasing rule, or attach a document (PDF, email, CSV or text) that contains one.
+            I will propose how to apply it, and nothing changes until you approve.</p>
+          </div>
+        </div>
+      </div>
+
+      <form id="composer" class="composer">
+        <div id="chips" class="chips"></div>
+        <div class="row">
+          <label class="attach" title="Attach files">
+            <input id="file-input" type="file" multiple accept=".pdf,.eml,.csv,.txt" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"/></svg>
+          </label>
+          <textarea id="text" rows="1" placeholder="Write a rule, e.g. Keep 30 days of safety stock for all drinks."></textarea>
+          <button id="send" class="primary" type="submit">Send</button>
+        </div>
+        <p class="hint">Enter to send · Shift+Enter for a new line · drop files anywhere</p>
+      </form>
+    </section>
+
+    <aside class="side">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="rules" type="button">Active rules</button>
+        <button class="tab" data-tab="plan" type="button">Plan</button>
+      </div>
+      <div id="tab-rules" class="panel"></div>
+      <div id="tab-plan" class="panel" hidden></div>
+    </aside>
+  </main>
+
+  <div id="drop" class="drop" hidden>Drop files to attach</div>
+  <script src="/web/app.js"></script>
+</body>
+</html>
