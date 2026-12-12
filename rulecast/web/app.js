@@ -189,6 +189,7 @@ async function refreshSide() {
 function autoGrow() {
   text.style.height = "auto";
   text.style.height = `${Math.min(text.scrollHeight, 160)}px`;
+  text.style.overflowY = text.scrollHeight > 160 ? "auto" : "hidden";
 }
 
 $("composer").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(); });

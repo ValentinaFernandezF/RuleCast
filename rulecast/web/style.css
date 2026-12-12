@@ -16,6 +16,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); height: 100vh; display: flex; flex-direction: column; }
 
 .topbar {
@@ -90,7 +91,7 @@ button:disabled { opacity: .5; cursor: default; }
 .attach:hover { color: var(--accent); border-color: var(--accent); }
 textarea {
   flex: 1; resize: none; font: inherit; padding: 10px 12px; border: 1px solid var(--border);
-  border-radius: 10px; max-height: 160px; outline: none;
+  border-radius: 10px; max-height: 160px; outline: none; overflow-y: hidden;
 }
 textarea:focus { border-color: var(--accent); }
 .hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
