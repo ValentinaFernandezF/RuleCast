@@ -13,6 +13,7 @@ import traceback
 
 from rulecast.agent.configuration import load_local_environment
 from rulecast.message import handle_message
+from rulecast.reply import ReplyWriter, plan_change
 from rulecast.solving import basic_plan, explain, summary
 from rulecast.resolver import Catalog
 from rulecast.store import ConversationStore, PlanStore, RuleStore
@@ -88,13 +89,14 @@ def _call_tracer(step):
 
 
 class Service:
-    def __init__(self, database_path: Path):
+    def __init__(self, database_path: Path, write_replies: bool = False):
         self.db = str(database_path)
         self.rules, self.conversation, self.plans = RuleStore(self.db), ConversationStore(self.db), PlanStore(self.db)
         self.basic = None  # Computed on first use; serving the dashboard does not require a plan.
         self.catalog = Catalog.load(self.db)  # names for the plan summaries in the traces
         self.client, self.step = _tracing()
         self.tracer = _call_tracer(self.step) if self.step else None
+        self.writer = ReplyWriter(self.client) if write_replies else None  # model-written texts (main() turns it on)
         self.session, self.turn = time.strftime("server-%Y%m%d-%H%M%S"), 0
 
     def trace(self, name: str, data: dict):
@@ -123,7 +125,9 @@ class Service:
         files = body.get("files")
         names = [f.get("name") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
         with self.trace("message", {"text": body.get("text"), "files": names}) as span:
-            result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True)
+            current = self.plans.published() or self.basic  # the plan in force: solver start, "before" in the text
+            result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True,
+                                    current_plan=current, writer=self.writer)
             span.update(output=result.reply)
         if result.reply["type"] == "proposal":
             self.plans.save_candidate(result.change_set, result.plan)
@@ -144,6 +148,10 @@ class Service:
             added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
             removed = [f"{i} ({summaries.get(i, '')})" for i in change.removed]
             candidate["explanation"] = explain(candidate, previous, added, removed)
+            if self.writer is not None:
+                candidate["explanation"] = self.writer.write("explanation", {
+                    "activated_rules": added, "removed_rules": removed,
+                    "plan_effect": plan_change(candidate, previous, self.catalog)}, candidate["explanation"])
             self.plans.publish(candidate)
             if self.tracer:
                 span.update(output={"published": True, "activated": added, "removed": removed,
@@ -245,7 +253,7 @@ def main() -> None:
     global SERVICE
     load_local_environment()  # a local .env, never overriding the environment (the image has no .env)
     port = int(os.environ.get("PORT", PORT))
-    SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)))
+    SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)), write_replies=True)
     with ThreadingHTTPServer(("0.0.0.0", port), Handler) as http:
         print(f"RuleCast ready on http://localhost:{http.server_port}/", flush=True)
         http.serve_forever()

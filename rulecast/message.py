@@ -1,4 +1,5 @@
-"""POST /message: intake -> reader -> briefing -> model -> resolver -> checks -> reply (docs/MESSAGE.md)."""
+"""The POST /message flow, step by step: intake -> reader -> briefing -> model -> resolver -> checks -> solve ->
+reply (rulecast/reply.py) -> save (docs/MESSAGE.md §1)."""
 
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
@@ -9,17 +10,12 @@ from rulecast.agent.intake import InputIssue
 from rulecast.agent.interpreter import interpret
 from rulecast import solving
 from rulecast.planning import CandidatePreparation, calculate_candidate, prepare_resolved_rules, select_rule_set
+from rulecast.planning.data import prepare_data
+from rulecast.resolver.data_changes import resolve_fact
 from rulecast.resolver import Catalog, Resolution, check_resolution, resolve
 from rulecast.resolver.models import DATA_GAP, DECLINE, QUESTION
+from rulecast.reply import PROPOSAL, proposal_text, reply_for, reply_type  # noqa: F401 (re-exported)
 from rulecast.store import ConversationStore, RuleStore
-
-PROPOSAL = "proposal"
-PRIORITY = (DECLINE, DATA_GAP, QUESTION)
-OPENINGS = {
-    QUESTION: "I need an answer before I can apply this:",
-    DATA_GAP: "This needs a value that is missing or looks wrong in the data:",
-    DECLINE: "I cannot apply this:",
-}
 
 
 @dataclass
@@ -34,70 +30,6 @@ class MessageResult:
     change_set: int | None = None  # the pending change set of a proposal
 
 
-# Reply type and texts.
-
-def reply_type(resolution: Resolution) -> str:
-    if resolution.problems:
-        kinds = {p.reply_type for p in resolution.problems}
-        return next(kind for kind in PRIORITY if kind in kinds)
-    return PROPOSAL if resolution.adds or resolution.removes else DECLINE
-
-
-def _missing(text: str, part: str) -> bool:
-    return part.casefold() not in text.casefold()
-
-
-def problem_line(problem) -> str:
-    """The problem's message, plus its entity, value, candidates and affected names when the message lacks them."""
-    line = problem.message
-    if problem.entity and problem.entity.get("name") and _missing(line, problem.entity["name"]):
-        line += f" ({problem.entity['type']}: {problem.entity['name']})"
-    if problem.value is not None and not isinstance(problem.value, dict) and _missing(line, str(problem.value)):
-        line += f" (value: {problem.value})"
-    extra = [c for c in problem.candidates if _missing(line, c)]
-    if extra:
-        line += " Candidates: " + "; ".join(extra) + "."
-    extra = [a for a in problem.affected if _missing(line, a)]
-    if extra:
-        line += " Affected: " + ", ".join(extra) + "."
-    return line
-
-
-def problem_text(resolution: Resolution) -> str:
-    kind = reply_type(resolution)
-    ordered = sorted(resolution.problems, key=lambda p: PRIORITY.index(p.reply_type))
-    return "\n".join([OPENINGS[kind]] + [f"- {problem_line(p)}" for p in ordered])
-
-
-def _by_keyword(selector: dict) -> bool:
-    if selector["kind"] == "match":
-        return selector["field"] == "name_contains"
-    parts = selector.get("selectors", []) + [selector[k] for k in ("base", "excluded") if k in selector]
-    return any(_by_keyword(part) for part in parts)
-
-
-def proposal_text(resolution: Resolution, catalog) -> str:
-    lines = []
-    for rule in resolution.adds:
-        lines.append(rule.summary)
-        if _by_keyword(rule.draft_rule["scope"]["products"]):
-            names = [catalog.products[p]["name"] for p in rule.scope_ids["products"]]
-            lines.append("Products matched: " + ", ".join(names) + ".")
-        lines += rule.applied_defaults
-    verb = "replaces" if resolution.adds else "removes"
-    lines += [f"This {verb} {r.rule_id}: {r.summary}" for r in resolution.removes]
-    return "I understood:\n" + "\n".join(f"- {line}" for line in lines) + "\nApprove to activate."
-
-
-def reply_for(resolution: Resolution, catalog) -> dict:
-    kind = reply_type(resolution)
-    if kind == PROPOSAL:
-        return {"type": PROPOSAL, "text": proposal_text(resolution, catalog)}
-    if not resolution.problems:
-        return {"type": DECLINE, "text": "I cannot apply this: I found no rule in the message."}
-    return {"type": kind, "text": problem_text(resolution)}
-
-
 def kept_rules(active, resolution: Resolution, catalog) -> tuple[tuple, tuple]:
     """(active rules the change keeps, resolved by the planner engine; problems of those that do not resolve)."""
     change = Resolution(removes=resolution.removes) if resolution.removes else None
@@ -106,13 +38,41 @@ def kept_rules(active, resolution: Resolution, catalog) -> tuple[tuple, tuple]:
     return prepared.rules, prepared.problems
 
 
-def solver_conflicts(candidate: CandidatePreparation, database_path, solve: bool) -> tuple[tuple, dict | None]:
+def solver_conflicts(candidate: CandidatePreparation, database_path, solve: bool,
+                     hint: list | None = None) -> tuple[tuple, dict | None]:
     """(problems, plan): solve the candidate with all kept and new rules and verify it (rulecast/solving.py);
     infeasible -> rule_conflict naming the active rules, or impossible_rule; no plan in time or a failed
     check_plan -> decline. Without solve: no problems, no plan."""
     if not solve:
         return (), None
-    return solving.solve_candidate(candidate, database_path)
+    return solving.solve_candidate(candidate, database_path, hint=hint)
+
+
+# Facts the planner states (docs/MESSAGE.md §8).
+
+def _fact_key(fact: dict) -> tuple:
+    return fact.get("field"), tuple(sorted((e.get("entity_type"), str(e.get("name", "")).strip().casefold())
+                                           for e in fact.get("entities", ())))
+
+
+def merge_facts(stored: list, new: list, catalog) -> list:
+    """The case's facts: the stored ones, plus each valid new fact (a newer value replaces the older one)."""
+    merged = {_fact_key(f): f for f in stored}
+    for fact in new:
+        try:
+            resolve_fact(fact, catalog)
+        except ValueError:
+            continue  # resolve() reports it as invalid_draft
+        merged[_fact_key(fact)] = fact
+    return list(merged.values())
+
+
+def with_pending(draft: dict, context: dict, sources):
+    """(draft, evidence ids): a message with only facts answers the pending request, so its draft is used."""
+    pending = context.get("pending_draft")
+    if draft["operations"] or not draft["data_facts"] or not (pending and pending.get("operations")):
+        return draft, sources
+    return {**pending, "data_facts": []}, None  # its references were checked in its own turn
 
 
 # The whole message.
@@ -128,10 +88,13 @@ def _clarification(kind: str, problems) -> dict:
                                               "value": p.value} for p in problems]}
 
 
-def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=None, draft=None) -> dict:
-    """Add the turn; keep the request pending while a question waits (waiting), else clear it."""
+def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=None, draft=None,
+            facts: list | None = None) -> dict:
+    """Add the turn and the case's facts; keep the request pending while a question waits (waiting), else clear it."""
     context["messages"] = context.get("messages", []) + [{"role": "planner", "text": text},
                                                          {"role": "agent", "text": reply["text"]}]
+    if facts is not None:
+        context["confirmed_facts"] = facts
     if waiting is None:
         context.update(pending_request=None, pending_draft=None, pending_clarification=None)
         return context
@@ -145,9 +108,10 @@ def _update(context: dict, text: str, reply: dict, waiting: dict | None, read=No
 
 
 def handle_message(body, *, database_path, catalog=None, model=None, client=None, step=None,
-                   solve: bool = False) -> MessageResult:
+                   solve: bool = False, current_plan: dict | None = None, writer=None) -> MessageResult:
     """Run one planner message; never approves or activates anything. solve=True (the server): a proposal
-    is only made with a solved, verified candidate plan (MessageResult.plan)."""
+    is only made with a solved, verified candidate plan (MessageResult.plan), searched from current_plan (the plan
+    in force). writer (rulecast.reply.ReplyWriter): the model writes the reply text; without it, the template."""
     step = step or (lambda name, data: nullcontext(_Quiet()))
     rules, conversation = RuleStore(str(database_path)), ConversationStore(str(database_path))
     prepared = prepare_message(body)
@@ -172,15 +136,20 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
                            issue.code, issue.field or "")
         return MessageResult(reply, interpretation=interpretation, issue=issue)
     draft = interpretation.draft
-    candidate = None
+    candidate, facts = None, None
     with step("resolver and checks", draft) as span:
         try:
             # Use the request snapshot rather than a potentially stale caller catalog.
             scenario = rules.resolution_snapshot()
             catalog = Catalog.from_snapshot(scenario["catalog"])
+            facts = merge_facts(scenario["confirmed_facts"], draft["data_facts"], catalog)
+            scenario = {**scenario, "confirmed_facts": facts}
+            if facts:
+                catalog = prepare_data(scenario, (), facts).catalog  # the data as the planner corrected it
             active = scenario["active_rules"]
-            resolution = resolve(draft, catalog, active, set(briefing.payload["sources"]))
-            if resolution.ok:
+            draft, sources = with_pending(draft, snapshot.context, set(briefing.payload["sources"]))
+            resolution = replace(resolve(draft, catalog, active, sources), confirmed_facts=())  # facts: the case's
+            if resolution.ok and (resolution.adds or resolution.removes):
                 candidate = calculate_candidate(scenario, active, resolution)
                 resolution = replace(resolution, problems=candidate.problems)
                 if resolution.ok:
@@ -195,20 +164,21 @@ def handle_message(body, *, database_path, catalog=None, model=None, client=None
             span.update(output=reply, level="ERROR")
             return MessageResult(reply, draft, interpretation=interpretation, issue=error)
         plan = None
-        if resolution.ok:
+        if resolution.ok and candidate is not None:
             with step("solve", {"solve": solve}) as solve_span:
-                problems, plan = solver_conflicts(candidate, database_path, solve)
+                problems, plan = solver_conflicts(candidate, database_path, solve,
+                                                  current_plan and current_plan["orders"])
                 solve_span.update(output={"problems": [p.code for p in problems],
                                           "plan": plan and solving.summary(plan, catalog)})
             resolution = replace(resolution, problems=tuple(problems))
-        reply = reply_for(resolution, catalog)
+        reply = reply_for(resolution, catalog, writer, request=prepared.text, plan=plan, previous=current_plan)
         span.update(output={"reply": reply, "problems": [p.code for p in resolution.problems]},
                     level="DEFAULT" if resolution.ok else "WARNING")
     change_set = None
     if reply["type"] == PROPOSAL:
         change_set = rules.add_pending(resolution, prepared.text, [f.name for f in prepared.files])
     waiting = _clarification(reply["type"], resolution.problems) if reply["type"] in (QUESTION, DATA_GAP) else None
-    conversation.save(_update(snapshot.context, prepared.text, reply, waiting, read, draft),
+    conversation.save(_update(snapshot.context, prepared.text, reply, waiting, read, draft, facts),
                       expected_revision=snapshot.revision)
     return MessageResult(reply, draft, resolution, interpretation,
                          candidate=candidate if resolution.ok else None, plan=plan, change_set=change_set)
