@@ -1,4 +1,4 @@
-"""Plans: solve a candidate with its rules, verify it with the kit checker, explain it (docs/MESSAGE.md §6)."""
+"""Solving: solve a candidate with its rules, verify it with the kit checker, find conflicts, explain and summarize a plan (docs/MESSAGE.md §6)."""
 
 from pathlib import Path
 import sys
@@ -16,11 +16,31 @@ import checker  # noqa: E402
 FEASIBILITY_SECONDS = 15.0  # one feasibility-only run of the conflict search
 CONFLICT_BUDGET_SECONDS = 90.0  # all runs of one conflict search together
 BASIC_PLAN_SECONDS = 90.0
+SOLVE_WORK = 120.0  # deterministic time of a solve with rules (the kit's default is 60)
+SOLVE_SECONDS = 110.0  # wall-clock cap of that solve: model call + solve + conflict search stay under 300 s
 
 
 def _plan(result: dict, data, orders_check: dict, text: str = "") -> dict:
     return {"orders": result["orders"], "cost": orders_check["cost"], "status": result["status"],
-            "seconds": result["seconds"], "explanation": text}
+            "seconds": result["seconds"], "explanation": text,
+            "cost_parts": {k: round(v, 2) for k, v in orders_check["cost_parts"].items()},
+            "lost_sales_units": orders_check["lost_sales_units"]}
+
+
+def summary(plan: dict, catalog) -> dict:
+    """A plan at a glance (for tracing): lines per order week, orders and units per supplier, cost parts."""
+    weeks, suppliers = {}, {}
+    for line in plan["orders"]:
+        weeks[line["OrderWeek"]] = weeks.get(line["OrderWeek"], 0) + 1
+        name = catalog.suppliers[line["SupplierId"]]["name"]
+        entry = suppliers.setdefault(name, {"orders": set(), "lines": 0, "units": 0})
+        entry["orders"].add((line["WarehouseId"], line["OrderWeek"]))
+        entry["lines"] += 1
+        entry["units"] += line["Quantity"]
+    return {"order_lines": len(plan["orders"]), "cost": round(plan["cost"], 2), "cost_parts": plan.get("cost_parts"),
+            "lost_sales_units": plan.get("lost_sales_units"), "solver": f"{plan.get('status')} {plan.get('seconds')} s",
+            "lines_per_order_week": dict(sorted(weeks.items())),
+            "suppliers": {name: {**v, "orders": len(v["orders"])} for name, v in sorted(suppliers.items())}}
 
 
 def basic_plan(database_path) -> dict:
@@ -106,13 +126,24 @@ def _conflict(candidate) -> tuple[Problem, ...]:
                     candidates=tuple(f"{r.rule_id}: {r.summary}" for r in involved), affected=ids),)
 
 
-def solve_candidate(candidate, database_path) -> tuple[tuple[Problem, ...], dict | None]:
-    """(problems, plan) for a proposal: compile, solve, verify; a plan is returned only without problems."""
+def _hint(model, orders: list) -> None:
+    """Start the search from a known plan (the published one): after a small change most lines stay."""
+    known = {(o["SupplierId"], o["ProductId"], o["WarehouseId"], o["OrderWeek"]): o["Quantity"] for o in orders}
+    for key, quantity in model.quantity.items():
+        model.cp_model.add_hint(quantity, known.get(key, 0))
+        model.cp_model.add_hint(model.line_ordered[key], known.get(key, 0) > 0)
+
+
+def solve_candidate(candidate, database_path, hint: list | None = None) -> tuple[tuple[Problem, ...], dict | None]:
+    """(problems, plan) for a proposal: compile, solve (from hint's orders, if given), verify; a plan is returned
+    only without problems."""
     try:
         model = build_candidate_model(candidate)
     except RuleCompilationError as error:
         return (Problem("unsupported_rule", DECLINE, f"I cannot apply this kind of rule yet: {error}"),), None
-    result = planner.solve_with_status(model)
+    if hint:
+        _hint(model, hint)
+    result = planner.solve_with_status(model, SOLVE_WORK, wall_time_limit=SOLVE_SECONDS)
     if result["status"] == "INFEASIBLE":
         return _conflict(candidate), None
     if result["status"] == "MODEL_INVALID":

@@ -1,7 +1,8 @@
 """Serve the planner chat, dashboard, and challenge API. Run with python -m rulecast.server."""
 
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, timedelta
+import time
 import json
 import os
 import sqlite3
@@ -13,8 +14,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from rulecast.agent.configuration import load_local_environment
 from rulecast.message import handle_message
-from rulecast.plans import basic_plan, explain, plan_changes
+from rulecast.reply import ReplyWriter, plan_change
+from rulecast.resolver import Catalog
 from rulecast.resolver.models import rule_intent
+from rulecast.solving import basic_plan, explain, plan_changes, summary
 from rulecast.store import ConversationStore, PlanStore, RuleStore
 
 DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).resolve().parents[1] / "challenge" / "data" / "db.sqlite"))
@@ -69,7 +72,7 @@ class ProposalUnavailable(ValueError):
 
 
 def _tracing():
-    """(client, step) with Langfuse when its keys are set, else (None, no-op): tracing stays off by default."""
+    """(client, step) with Langfuse when its keys are set, else (None, None): tracing stays off by default."""
     if not (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY")):
         return None, None
     try:
@@ -82,13 +85,35 @@ def _tracing():
         lambda name, data: langfuse.start_as_current_observation(as_type="span", name=name, input=data))
 
 
+def _call_tracer(step):
+    """trace(name, data, session): one trace per call, one session per case (from /reset to /reset)."""
+    from langfuse import get_client, propagate_attributes
+
+    @contextmanager
+    def trace(name, data, session):
+        with step(name, data) as span, propagate_attributes(session_id=session, trace_name=name, tags=["server"]):
+            yield span
+        get_client().flush()
+    return trace
+
+
 class Service:
-    def __init__(self, database_path: Path):
+    def __init__(self, database_path: Path, write_replies: bool = False):
         self.db = str(database_path)
         self.rules, self.conversation, self.plans = RuleStore(self.db), ConversationStore(self.db), PlanStore(self.db)
         self.basic = None  # Computed on first use; serving the dashboard does not require a plan.
         self.basic_lock = threading.Lock()
+        self.catalog = Catalog.load(self.db)  # names for the plan summaries in the traces
         self.client, self.step = _tracing()
+        self.tracer = _call_tracer(self.step) if self.step else None
+        self.writer = ReplyWriter(self.client) if write_replies else None  # model-written texts (main() turns it on)
+        self.session, self.turn = time.strftime("server-%Y%m%d-%H%M%S"), 0
+
+    def trace(self, name: str, data: dict):
+        if self.tracer is None:
+            return nullcontext(_Quiet())
+        self.turn += name == "message"
+        return self.tracer(f"T{self.turn} {name}", data, self.session)
 
     def plan(self) -> dict:
         published = self.plans.published()
@@ -108,15 +133,17 @@ class Service:
         self.rules.reset()
         self.conversation.reset()
         self.plans.reset()
+        self.session, self.turn = time.strftime("case-%Y%m%d-%H%M%S"), 0
         return {"status": "ok"}
 
     def message(self, body: dict, *, details: bool = False) -> dict:
-        step = self.step or (lambda name, data: nullcontext(_Quiet()))
         files = body.get("files")
         names = [f.get("name") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
-        with step("message", {"text": body.get("text"), "files": names}):
+        with self.trace("message", {"text": body.get("text"), "files": names}) as span:
+            current = self.plans.published() or self.basic
             result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True,
-                                    interactive=details)
+                                    current_plan=current, writer=self.writer, interactive=details)
+            span.update(output=result.reply)
         if result.reply["type"] == "proposal":
             self.plans.save_candidate(result.change_set, result.plan)
             if details:
@@ -132,29 +159,42 @@ class Service:
 
     def approve(self, *, details: bool = False, proposal_id: int | None = None) -> dict:
         pending = self.rules.pending_id()
-        if proposal_id is not None and pending != proposal_id:
-            raise ProposalUnavailable("This proposal is no longer pending. Use the latest proposal.")
-        if pending is None:
-            return {**_public(self.plan(), details=details),
-                    "explanation": "Nothing was waiting for approval; the plan is unchanged."}
-        candidate = self.plans.candidate(pending)
-        if candidate is None:
-            if proposal_id is not None:
-                raise ProposalUnavailable("No plan is ready for this proposal. Send the request again.")
-            return {**_public(self.plan(), details=details),
-                    "explanation": "No plan is ready for this proposal. Send the request again."}
-        # The browser can publish an already verified plan without starting a baseline
-        # solve just to supply a comparison. The challenge API retains its baseline diff.
-        previous = (self.plans.published() or self.basic) if details else self.plan()
-        summaries = {r.rule_id: r.summary for r in self.rules.list_active()}
-        change = self.rules.approve()
-        added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
-        candidate["explanation"] = explain(candidate, previous, added,
-                                           [f"{i} ({summaries.get(i, '')})" for i in change.removed])
-        if previous is not None:
-            candidate["changes"] = plan_changes(candidate, previous)
-        self.plans.publish(candidate)
-        return _public(candidate, details=details)
+        with self.trace("approve", {"pending_change_set": pending}) as span:
+            if proposal_id is not None and pending != proposal_id:
+                span.update(output={"published": False, "reason": "stale proposal"})
+                raise ProposalUnavailable("This proposal is no longer pending. Use the latest proposal.")
+            if pending is None:
+                span.update(output={"published": False})
+                return {**_public(self.plan(), details=details),
+                        "explanation": "Nothing was waiting for approval; the plan is unchanged."}
+            candidate = self.plans.candidate(pending)
+            if candidate is None:
+                span.update(output={"published": False, "reason": "no candidate plan"})
+                if proposal_id is not None:
+                    raise ProposalUnavailable("No plan is ready for this proposal. Send the request again.")
+                return {**_public(self.plan(), details=details),
+                        "explanation": "No plan is ready for this proposal. Send the request again."}
+            # Browser approval publishes the verified candidate without waiting for a baseline solve.
+            previous = (self.plans.published() or self.basic) if details else self.plan()
+            summaries = {r.rule_id: r.summary for r in self.rules.list_active()}
+            change = self.rules.approve()
+            added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
+            removed = [f"{i} ({summaries.get(i, '')})" for i in change.removed]
+            candidate["explanation"] = explain(candidate, previous, added, removed)
+            if previous is not None:
+                candidate["changes"] = plan_changes(candidate, previous)
+            if self.writer is not None and not details:
+                candidate["explanation"] = self.writer.write("explanation", {
+                    "activated_rules": added, "removed_rules": removed,
+                    "plan_effect": plan_change(candidate, previous, self.catalog)}, candidate["explanation"])
+            self.plans.publish(candidate)
+            if self.tracer:
+                span.update(output={"published": True, "activated": added, "removed": removed,
+                                    "active_rules": [r.rule_id for r in self.rules.list_active()],
+                                    "plan_before": summary(previous, self.catalog) if previous is not None else None,
+                                    "plan_after": summary(candidate, self.catalog),
+                                    "explanation": candidate["explanation"]})
+            return _public(candidate, details=details)
 
     def active_rules(self, *, details: bool = False) -> dict:
         active = self.rules.list_active()
@@ -274,7 +314,7 @@ def main() -> None:
     global SERVICE
     load_local_environment()  # a local .env, never overriding the environment (the image has no .env)
     port = int(os.environ.get("PORT", PORT))
-    SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)))
+    SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)), write_replies=True)
     with ThreadingHTTPServer(("0.0.0.0", port), Handler) as http:
         print(f"RuleCast ready on http://localhost:{http.server_port}/", flush=True)
         http.serve_forever()

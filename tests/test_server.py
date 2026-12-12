@@ -66,9 +66,10 @@ class ServerTests(unittest.TestCase):
         plan = {"orders": [order], "cost": 120}
         draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
         with patch("rulecast.message.interpret", return_value=draft), patch(
-                "rulecast.plans.solve_candidate", return_value=((), plan)) as solve:
+                "rulecast.solving.solve_candidate", return_value=((), plan)) as solve:
             proposal = self.request_json("POST", "/message", {"text": "No orders from Wiszelka in weeks 4–6."})
         solve.assert_called_once()
+        self.assertEqual(solve.call_args.kwargs, {"hint": before["orders"]})
         self.assertEqual(proposal["type"], "proposal")
         self.assertEqual(self.request_json("GET", "/plan"), before)
         self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
@@ -155,10 +156,10 @@ class ServerTests(unittest.TestCase):
         order = {"SupplierId": 1, "ProductId": 1, "WarehouseId": 1, "OrderWeek": 1, "Quantity": 300}
         draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
         with patch("rulecast.message.interpret", return_value=draft), patch(
-                "rulecast.plans.solve_candidate", return_value=((), {"orders": [order], "cost": 120})) as solve:
+                "rulecast.solving.solve_candidate", return_value=((), {"orders": [order], "cost": 120})) as solve:
             reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
         solve.assert_called_once()
-        self.assertEqual(solve.call_args.kwargs, {})
+        self.assertEqual(solve.call_args.kwargs, {"hint": None})
         self.assertEqual(reply["order_count"], 1)
         self.assertEqual(reply["cost"], 120)
         self.assertNotIn("plan", reply)
@@ -191,7 +192,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual([group["rule_ids"] for group in groups], [["R1", "R2"]])
         with (
             patch("rulecast.message.interpret", return_value=SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))),
-            patch("rulecast.plans.solve_candidate") as solve,
+            patch("rulecast.solving.solve_candidate") as solve,
         ):
             reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
         self.assertEqual(reply["code"], "already_active")
@@ -202,14 +203,14 @@ class ServerTests(unittest.TestCase):
         draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
         with (
             patch("rulecast.message.interpret", return_value=draft) as interpret,
-            patch("rulecast.plans.planner.solve_with_status", return_value={"status": "UNKNOWN"}) as solve,
-            patch("rulecast.plans._conflict") as conflict,
+            patch("rulecast.solving.planner.solve_with_status", return_value={"status": "UNKNOWN"}) as solve,
+            patch("rulecast.solving._conflict") as conflict,
         ):
             reply = self.request_json("POST", "/message?details=1", {"text": "No Wiszelka orders in weeks 4–6."})
         self.assertIn("may still be feasible", reply["text"])
         self.assertIsNone(self.service.rules.pending_id())
         solve.assert_called_once()
-        self.assertEqual(len(solve.call_args.args), 1)
-        self.assertEqual(solve.call_args.kwargs, {})
+        self.assertEqual(solve.call_args.args[1], 120.0)
+        self.assertEqual(solve.call_args.kwargs, {"wall_time_limit": 110.0})
         self.assertEqual(interpret.call_args.kwargs["max_retries"], 0)
         conflict.assert_not_called()

@@ -38,7 +38,7 @@ A proposal is made only with a solved plan that passes `challenge/tests/checker.
 | Briefing | `rulecast/agent/briefing.py` `build_briefing()` | built | teammate |
 | Interpreter (OpenAI, strict schema) | `rulecast/agent/interpreter.py` `interpret()`; schema `contracts/openai_rule_draft.schema.json` | built | teammate |
 | Resolver | `rulecast/resolver/resolve.py` `resolve()`, `resolve_rule()`; one family per checker check type (`families.py`, `docs/RESOLVER.md` §5); selectors incl. `supplier_country`, `scope_of_draft`, `date_range`, `month` (`translate.py`) | built | me |
-| Data changes and stated facts | `rulecast/resolver/data_changes.py`, `rulecast/planning/data.py` `prepare_data()` | built (resolved and applied to data; facts not stored, §5) | teammate |
+| Data changes and stated facts | `rulecast/resolver/data_changes.py`, `rulecast/planning/data.py` `prepare_data()` | built; facts are stored per case and applied before resolving (`docs/MESSAGE.md` §8) | teammate + me |
 | Catalog and data issues | `rulecast/resolver/catalog.py` `Catalog.load()`, `from_snapshot()`, `find_issues()`, `fingerprint()` | built | both |
 | Checks | `rulecast/resolver/checks.py` `check_resolution()`: data gaps per family, capacity, minimum spend, maximum below minimum | built | me |
 | Rule selection and refresh | `rulecast/planning/engine.py` `select_rule_set()`, `prepare_resolved_rules()`, `calculate_candidate()` | built (engine steps 1–3) | teammate |
@@ -47,10 +47,10 @@ A proposal is made only with a solved plan that passes `challenge/tests/checker.
 | Rule store | `rulecast/store/rules.py` `RuleStore` | built | both |
 | Conversation store | `rulecast/store/conversation.py` `ConversationStore` | built | teammate |
 | Compiler (checks → CP-SAT) | `rulecast/planning/compiler.py` `compile_rules()`: every checker check type (end/start stock min, maximum on arrival, line max, multiple, order size min, sums of spend/quantity/orders hard or soft, lost sales max, cost max) | built | teammate (base), me (other types) |
-| Solve with rules | `rulecast/plans.py` `solve_candidate()`: `build_candidate_model()` + kit `planner.solve()` | built | me |
-| Plan verification | `rulecast/plans.py` `verify()`: kit `check_plan()` with the rules' checks and `data_changes()` | built | me |
-| Solver conflict check | `rulecast/message.py` `solver_conflicts()` → `rulecast/plans.py` `_conflict()`: feasibility runs per active rule | built | me |
-| Explanation / plan diff | `rulecast/plans.py` `explain()`: activated/removed rules, order lines and cost before/after | built (template) | me |
+| Solve with rules | `rulecast/solving.py` `solve_candidate()`: `build_candidate_model()` + kit `planner.solve()` | built | me |
+| Plan verification | `rulecast/solving.py` `verify()`: kit `check_plan()` with the rules' checks and `data_changes()` | built | me |
+| Solver conflict check | `rulecast/message.py` `solver_conflicts()` → `rulecast/solving.py` `_conflict()`: feasibility runs per active rule | built | me |
+| Explanation / plan diff | `rulecast/solving.py` `explain()`: activated/removed rules, order lines and cost before/after | built (template) | me |
 | HTTP server and root `Dockerfile` | `rulecast/server.py` `Service`; plan store `rulecast/store/plans.py` (`rulecast_plan`) | built, not yet run | me |
 | Eval script | `scripts/eval_cases.py` (calls `handle_message`, Langfuse traces) | built | me |
 
@@ -134,7 +134,7 @@ Each line: the decision, and why.
 3. **Edits to `challenge/planner/planner.py`.** Her guide plans to change `build_model()` and `solve()`; she already added `capacity_by_week`, `price_by_week` and two helpers to `Data`. `Catalog` no longer uses `planner.load_data()`, but `checks.py` copies the planner's largest-order bound. Extend, don't reshape; run all tests after each change.
 4. **One data reader per request.** Today `Catalog.capture`, the briefing's own SQL (`briefing.py:61-113`) and `planner.load_data` read the same data separately.
 5. **Plan verification.** Use the kit's `checker.check_plan()` instead of writing a second verifier; the resolver's checks are already in its format.
-6. **Stated facts.** Where `confirmed_facts` are kept (the conversation state, on approval?) and how a facts-only message is answered; today it is declined and the facts are lost (`docs/MESSAGE.md` §6).
+6. **Closed 2026-12-12: stated facts** are kept in the conversation state's `confirmed_facts` for the case, applied before resolving, and a facts-only answer resolves the pending draft again (`docs/MESSAGE.md` §8).
 7. **`== 0` closures.** The model wrote "do not order" as `== 0` with `gpt-4.1` (not with `gpt-6.1-terra`); the resolver accepts only `<= 0`. Recommendation: accept `== 0` on order lines as a closure (one line in the `line_cap` family), and keep the prompt's `<= 0` instruction.
 8. **Simplify later** (proposal to the teammate, after the main path works): remove `state_token`, the epoch, the write-back in `refresh_resolutions` and the column migration; break the circle store ↔ planning (`RuleStore` reads the conversation table and imports `rulecast.planning.data` inside functions, while the engine imports the store). On my side: drop `_largest_days` if no reply uses it.
 9. **Working together.** Agree on the flow before coding; send a short note before changing a shared file (`catalog.py`, `models.py`, `resolve.py`, `rules.py`); run the whole test suite after every pull. Two silent breakages came from parallel edits: her `Catalog.load()` switched off the data-issue scan, and her `data_change` family crashed the checks (both fixed).

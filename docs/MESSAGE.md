@@ -29,7 +29,7 @@ result.change_set       # a proposal: the id of the pending change set
 | 4 | model | `interpret(briefing, model, client)` | `ModelIssue` (timeout, rate limit, service error, schema mismatch, …) → `question` "please send it again" |
 | 5 | active rules and resolver | `RuleStore.list_active()`, `resolve(draft, catalog, active, briefing source ids)`, `kept_rules(active, resolution, catalog)` (the planner engine's `select_rule_set` + `prepare_resolved_rules`, `docs/RESOLVER.md` §3) | problems are normal results; a `ValueError` from the store or a `RuleSelectionError` from the engine → `question` "please send it again", with the error's `code` (or `rule_store_error`) |
 | 6 | checks | `check_resolution(resolution + problems of kept rules, catalog, kept)` (`docs/RESOLVER.md` §10) | problems are normal results |
-| 7 | solve (hook) | `solver_conflicts(candidate, database_path, solve)`, only when there is no problem so far → `rulecast/plans.py` `solve_candidate()` (§6) | its problems replace the resolution's: `unsupported_rule`, `impossible_rule`, `rule_conflict`, `no_plan`, `plan_check_failed` |
+| 7 | solve (hook) | `solver_conflicts(candidate, database_path, solve)`, only when there is no problem so far → `rulecast/solving.py` `solve_candidate()` (§6) | its problems replace the resolution's: `unsupported_rule`, `impossible_rule`, `rule_conflict`, `no_plan`, `plan_check_failed` |
 | 8 | reply | `reply_for(resolution, catalog)` (§2, §3) | – |
 | 9 | pending proposal | `RuleStore.add_pending(resolution, planner text, file names)` if the reply is a proposal (it discards an older pending proposal itself) | – |
 | 10 | conversation | `ConversationStore.save(context, expected_revision=...)`, always last (§4) | `StaleConversationState` is raised: someone else changed the conversation during the call |
@@ -46,11 +46,15 @@ Why a failed step becomes a `question` (decision D3 in `docs/OVERVIEW.md`): in a
 | no problem and nothing to add or remove | `decline` ("I found no rule in the message") |
 | problems | by priority **decline > data_gap > question** over the reply types of all problems (D2). One blocked rule blocks the whole message. |
 
-A message that only states facts (`confirmed_facts`, no rule to add or remove) falls into the second row and is declined today; see §6.
+A message that only states facts answers the pending request: its facts are stored and the pending draft is resolved again (§8). Without a pending request it falls into the second row (decline "I found no rule").
 
 Each problem's reply type comes from `REPLY_TYPES` in `rulecast/resolver/models.py` (or the override `model_unresolved` uses). A decline wins because no answer can make an unsupported or impossible rule work; a data gap wins over a question because it names the more specific cause.
 
-## 3. Reply texts (templates only, no model)
+## 3. Reply texts (`rulecast/reply.py`)
+
+**Who writes the text.** In the server, OpenAI writes message replies and the challenge API's approval explanation (`ReplyWriter`, model `OPENAI_MODEL`, 30 s per text). Browser approval uses the structured explanation and publishes the verified candidate without another model call. The writer gets the reply type and a **fact sheet** (`reply_facts`, `plan_change`): the planner's message, the new rules with their defaults and matched products, replaced or removed rules, the problems with entity, value, candidates and affected names, and the plan's effect: totals and cost parts before and after, the cost difference, and the 12 order lines that changed most, by name. The instructions tell it to use only these facts and copy names, ids and numbers exactly. If the call fails, times out or returns nothing, the template is used. Without a writer (the unit tests and the eval script) the templates are used.
+
+**Templates (the fallback):**
 
 ### How the test script matches `mention` words
 
@@ -113,7 +117,7 @@ Fields as defined in `rulecast/store/conversation.py:9-17` and validated by `rul
 | `pending_draft` | object or null | question / data_gap: the model's draft of this turn; proposal / decline: null |
 | `pending_clarification` | object or null | question / data_gap / error: format below; proposal / decline: null |
 | `evidence` | list of objects with `text` | question / data_gap / error: the attachment chunks of this message, because the planner's answer comes without the files. Never cleared during a case (reset clears it). |
-| `confirmed_facts` | list | not written yet |
+| `confirmed_facts` | list | every valid fact the planner stated in this case (§8); cleared only by `/reset` |
 
 **`pending_clarification` format** (for the teammate's briefing and prompt):
 
@@ -144,7 +148,7 @@ Fields as defined in `rulecast/store/conversation.py:9-17` and validated by `rul
 
 `scripts/eval_cases.py` calls `handle_message` for each turn. In a turn that expects a proposal, it answers a question or data gap like the test script: with `if_question` when the type is allowed and the text contains the `mention` words, otherwise with the default answer from `challenge/tests/scoring.json`, at most `MAX_QUESTIONS_PER_TURN` times. A proposal is approved with `RuleStore.approve()` (stand-in for `POST /approve`). Non-proposal turns count as matched when the type is expected and `contains_words(text, mention)` holds; `contains_words` and `MAX_QUESTIONS_PER_TURN` are imported from `challenge/tests/run_tests.py`. Not copied from the test script: skipping the next turn when a proposal came back instead of an expected question.
 
-## 6. Server, solve and plans (`rulecast/server.py`, `rulecast/plans.py`)
+## 6. Server, solve and plans (`rulecast/server.py`, `rulecast/solving.py`)
 
 `python -m rulecast.server` (root `Dockerfile`) reads `DB_PATH` and `PORT`; one call runs at a time (a lock).
 
@@ -175,10 +179,35 @@ An exception in a call is printed; `/message` then answers a `question` "please 
 
 **Time per call (INFERRED, not measured with rules).** Model up to about 60 s (one retry possible), one solve about 75–90 s, a conflict search at most about 105 s more: under 300 s.
 
+### Tracing (only with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`)
+
+- One Langfuse **session per case**: every `POST /reset` starts a new session id `case-<time>`; all later calls belong to it.
+- One trace per call, named by turn: `T1 message`, `T1 approve`, `T2 message`, ...
+- `message`: briefing, the OpenAI call, "resolver and checks", and "solve" with a **plan summary** (`plans.summary()`): order lines, cost, the checker's cost parts, lost sales, solver status and seconds, lines per order week, orders/lines/units per supplier. The orders themselves are not traced.
+- `approve`: activated and removed rules, the active rule ids, the plan summary before and after, and the explanation.
+
+### Solve settings (`rulecast/solving.py`)
+
+- A solve with rules uses the **plan in force** when it is available (the published plan or the already computed basic plan). `_hint()` gives CP-SAT the quantity and order flag for each line. If neither plan is available, the solver starts without a hint rather than delaying the proposal for a baseline calculation.
+- Budget: `SOLVE_WORK = 120` deterministic time (the kit's default is 60) with a wall-clock cap `SOLVE_SECONDS = 110` s. The worst `/message` is the model call, this solve and the conflict search (at most 90 s plus one 15-second run), so it stays under the 300 s limit in normal runs (a model call that times out and is retried can push it over, INFERRED).
+- The plan stays reproducible: the same rules and the same plan in force give the same hint, and the cap only binds on a slow machine.
+
 ## 7. Not done yet
 
-- **Planner answers that state a value** ("Mekoralis Trading is in Vietnam"): the resolver now checks them and returns `confirmed_facts`, but nothing stores them. A facts-only message gets the decline "I found no rule"; a message with rules and facts stores only the rules (`RuleStore.add_pending` has no place for facts, and refuses a change without rules). Where facts are kept is an open decision (`docs/OVERVIEW.md`); ex-11 T2 needs it.
+- A message with only facts and no pending request is declined ("I found no rule"), although its facts are stored. An acknowledgement would need a reply type the interface does not have.
 - Closures written as `== 0` instead of `<= 0` are declined.
 - `aggregation.group_by` is ignored ("per week" sums become one total).
 - A `ValueError` from `RuleStore.add_pending` (its own validation of a resolved rule) is not caught; it would only come from a bug in our code.
 - The server has not been run yet (no `run_tests.py` result).
+
+## 8. Stated facts (`confirmed_facts`)
+
+A fact is a value the planner states about the data ("Mekoralis Trading is in Vietnam", "TH means Thailand"). The README says such facts count for the current case. The model writes them into the draft's `data_facts`; the fields it can set are those of `resolve_fact()` (`rulecast/resolver/data_changes.py`): supplier country, lane price, lead time and minimum order quantity, product shelf life, warehouse capacity.
+
+What `handle_message` does with them, in order:
+
+1. **Merge** (`merge_facts`): the facts stored for the case (`confirmed_facts` in the conversation state) plus each fact of this message that `resolve_fact()` accepts. Facts are keyed by field and entities, so a newer value replaces the older one ("actually Laos"). A fact it rejects is not stored; the resolver reports it as `invalid_draft`.
+2. **Apply before resolving:** the catalog is rebuilt with the facts applied (`prepare_data()` of the planning engine, the same code the candidate plan uses). `Catalog.issues` is recomputed on the corrected data, so a value the planner corrected is no longer a data gap, and the supplier-country selector sees the corrected country.
+3. **A facts-only answer** (`with_pending`): a draft without operations but with facts, while a request is pending, means the planner answered our question. The pending draft is resolved again with the corrected data. Its evidence references were checked in its own turn, so they are not checked again.
+4. **Store:** the merged facts are saved in `confirmed_facts` with the turn, whatever the reply type, so every later message, the briefing (it lists them as `context:confirmed_fact:N` sources) and every later plan use them. `/reset` clears them.
+5. **Plans:** the facts go to the candidate through the scenario (`scenario["confirmed_facts"]`), not through the proposal, so the active rules and the new rules are resolved and solved on the same corrected data. The `Resolution` itself carries no facts (`confirmed_facts=()`).
