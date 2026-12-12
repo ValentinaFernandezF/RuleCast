@@ -1,8 +1,10 @@
-"""The HTTP service of the final test (challenge/INTERFACE.md): python -m rulecast.server (docs/MESSAGE.md §6)."""
+"""Serve the planner chat, dashboard, and challenge API. Run with python -m rulecast.server."""
 
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from datetime import date, timedelta
 import json
 import os
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -15,7 +17,42 @@ from rulecast.store import ConversationStore, PlanStore, RuleStore
 
 DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).resolve().parents[1] / "challenge" / "data" / "db.sqlite"))
 PORT = int(os.environ.get("PORT", "8000"))
+WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_BODY_BYTES = 50 * 1024 * 1024
+CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                 ".js": "text/javascript; charset=utf-8"}
 LOCK = threading.Lock()  # one call at a time: the stores and the candidate plan belong to one conversation
+
+
+def dashboard_data(database_path: str) -> dict:
+    """Read the base planning data from the same database as the service."""
+    uri = Path(database_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN")
+        settings = connection.execute("SELECT PlanningStart, PlanningWeeks FROM Settings").fetchone()
+        start = date.fromisoformat(settings["PlanningStart"])
+        weeks = [{"week": w, "monday": (start + timedelta(weeks=w - 1)).isoformat()}
+                 for w in range(1, settings["PlanningWeeks"] + 1)]
+        warehouses = [dict(row) for row in connection.execute("SELECT Id, Name, Capacity FROM Warehouse ORDER BY Id")]
+        products = {row["Id"]: {**dict(row), "stock": {},
+                                "forecast": {w["Id"]: [0] * len(weeks) for w in warehouses}, "lanes": []}
+                    for row in connection.execute(
+                        "SELECT Id, SKU, Name, Category, ShelfLifeDays FROM Product ORDER BY Id")}
+        for row in connection.execute("SELECT ProductId, WarehouseId, Quantity FROM Stock"):
+            products[row["ProductId"]]["stock"][row["WarehouseId"]] = row["Quantity"]
+        for row in connection.execute(
+                "SELECT f.ProductId, r.WarehouseId, f.Week, SUM(f.Quantity) AS Quantity "
+                "FROM Forecast f JOIN Retailer r ON r.Id = f.RetailerId "
+                "WHERE f.Week BETWEEN 1 AND ? GROUP BY 1, 2, 3", (len(weeks),)):
+            products[row["ProductId"]]["forecast"][row["WarehouseId"]][row["Week"] - 1] = row["Quantity"]
+        for row in connection.execute(
+                "SELECT sp.ProductId, s.Name, s.Country, sp.Price, sp.LeadTimeWeeks, sp.MinOrderQuantity "
+                "FROM Supplier_Product sp JOIN Supplier s ON s.Id = sp.SupplierId ORDER BY sp.SupplierId"):
+            products[row["ProductId"]]["lanes"].append({
+                "supplier": row["Name"], "country": row["Country"], "price": row["Price"],
+                "lead_time_weeks": row["LeadTimeWeeks"], "min_order_quantity": row["MinOrderQuantity"]})
+    return {"weeks": weeks, "warehouses": warehouses, "products": list(products.values())}
 
 
 def _public(plan: dict) -> dict:
@@ -55,7 +92,9 @@ class Service:
 
     def message(self, body: dict) -> dict:
         step = self.step or (lambda name, data: nullcontext(_Quiet()))
-        with step("message", {"text": body.get("text"), "files": [f.get("name") for f in body.get("files") or []]}):
+        files = body.get("files")
+        names = [f.get("name") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+        with step("message", {"text": body.get("text"), "files": names}):
             result = handle_message(body, database_path=self.db, client=self.client, step=self.step, solve=True)
         if result.reply["type"] == "proposal":
             self.plans.save_candidate(result.change_set, result.plan)
@@ -66,6 +105,8 @@ class Service:
         if pending is None:
             return {**_public(self.plan()), "explanation": "Nothing was waiting for approval; the plan is unchanged."}
         candidate, previous = self.plans.candidate(pending), self.plan()
+        if candidate is None:
+            return {**_public(previous), "explanation": "No plan is ready for this proposal. Send the request again."}
         summaries = {r.rule_id: r.summary for r in self.rules.list_active()}
         change = self.rules.approve()
         added = [f"{r.rule_id}: {r.summary}" for r in self.rules.list_active() if r.rule_id in change.added]
@@ -99,43 +140,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-<<<<<<< HEAD
-    def do_GET(self) -> None:
-        if self.path == "/health":
-            return self.reply({"status": "ok"})
-        routes = {"/plan": lambda: _public(SERVICE.plan()), "/rules": SERVICE.active_rules}
-        self.run(routes.get(self.path))
-
-    def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
-            body = {}
-        routes = {"/reset": SERVICE.reset, "/message": lambda: SERVICE.message(body), "/approve": SERVICE.approve}
-        self.run(routes.get(self.path), message=self.path == "/message")
-
-    def run(self, route, message: bool = False) -> None:
-        if route is None:
-            return self.reply({"error": "unknown path"}, 404)
-        with LOCK:
-            try:
-                return self.reply(route())
-            except Exception as error:  # a failed call costs the rest of the case; answer within the interface
-                traceback.print_exc()
-                if message:
-                    return self.reply({"type": "question", "text": f"Something went wrong ({type(error).__name__}: "
-                                                                   f"{error}). Please send it again."})
-                return self.reply({"error": f"{type(error).__name__}: {error}"}, 500)
-=======
     def static(self, name: str) -> None:
         path = (WEB_DIR / name).resolve()
-        if path.parent != WEB_DIR or not path.is_file():
+        if path.parent != WEB_DIR or path.suffix not in CONTENT_TYPES or not path.is_file():
             self.reply({"error": "unknown path"}, 404)
             return
         data = path.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", CONTENT_TYPES.get(path.suffix, "application/octet-stream"))
+        self.send_header("Content-Type", CONTENT_TYPES[path.suffix])
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -143,59 +155,61 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
         if path == "/health":
-            self.reply({"status": "ok"})
-        elif path == "/plan":
-            with STATE.lock:
-                self.reply(STATE.plan)
-        elif path == "/rules":
-            with STATE.lock:
-                self.reply({"rules": list(STATE.rules)})
-        elif path == "/data":
-            self.reply(dashboard_data())
-        elif path in ("/", "/index.html"):
-            self.static("index.html")
-        elif path.startswith("/web/"):
-            self.static(path[len("/web/"):])
-        else:
-            self.reply({"error": "unknown path"}, 404)
+            return self.reply({"status": "ok"})
+        if path in ("/", "/index.html"):
+            return self.static("index.html")
+        if path.startswith("/web/"):
+            return self.static(path[len("/web/"):])
+        routes = {"/plan": lambda: _public(SERVICE.plan()), "/rules": SERVICE.active_rules,
+                  "/data": lambda: dashboard_data(SERVICE.db)}
+        self.run(routes.get(path))
 
     def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
+        path = self.path.split("?")[0]
+        if path not in ("/message", "/approve", "/reset"):
+            return self.reply({"error": "unknown path"}, 404)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise ValueError
+        except ValueError:
+            return self.reply({"error": "invalid Content-Length"}, 400)
         if length > MAX_BODY_BYTES:
-            self.reply({"error": "body too large"}, 413)
-            return
+            return self.reply({"error": "body too large"}, 413)
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
-            self.reply({"error": "body is not JSON"}, 400)
-            return
-        if self.path == "/reset":
-            with STATE.lock:
-                STATE.reset()
-            self.reply({"status": "ok"})
-        elif self.path == "/message":
-            self.reply(handle_message(body))
-        elif self.path == "/approve":
-            self.reply(handle_approve())
-        else:
-            self.reply({"error": "unknown path"}, 404)
->>>>>>> origin/feature/planner-chat
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return self.reply({"error": "body is not JSON"}, 400)
+        if not isinstance(body, dict):
+            return self.reply({"error": "body must be a JSON object"}, 400)
+        routes = {"/reset": SERVICE.reset, "/message": lambda: SERVICE.message(body), "/approve": SERVICE.approve}
+        self.run(routes.get(path), message=path == "/message")
+
+    def run(self, route, message: bool = False) -> None:
+        if route is None:
+            return self.reply({"error": "unknown path"}, 404)
+        with LOCK:
+            try:
+                return self.reply(route())
+            except Exception as error:
+                traceback.print_exc()
+                if message:
+                    return self.reply({"type": "question", "text": f"Something went wrong ({type(error).__name__}: "
+                                                                   f"{error}). Please send it again."})
+                return self.reply({"error": f"{type(error).__name__}: {error}"}, 500)
 
     def log_message(self, format: str, *arguments) -> None:
         print(f"{self.command} {self.path}", flush=True)
 
 
 def main() -> None:
-<<<<<<< HEAD
     global SERVICE
     load_local_environment()  # a local .env, never overriding the environment (the image has no .env)
+    port = int(os.environ.get("PORT", PORT))
     print("Calculating the basic plan ...", flush=True)
-    SERVICE = Service(DB_PATH)
-    print(f"Ready on port {PORT}.", flush=True)
-=======
-    print(f"RuleCast (placeholder) ready on http://localhost:{PORT}/", flush=True)
->>>>>>> origin/feature/planner-chat
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    SERVICE = Service(Path(os.environ.get("DB_PATH", DB_PATH)))
+    print(f"RuleCast ready on http://localhost:{port}/", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,86 @@
+"""Exercise the merged dashboard and planning routes on one HTTP server."""
+
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from resolver_helpers import DB, her_draft
+from rulecast import server
+from rulecast.resolver import Catalog, resolve
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "scenario.sqlite"
+        shutil.copyfile(DB, database)
+        basic = {"orders": [], "cost": 100, "explanation": "Basic plan."}
+        with patch.object(server, "basic_plan", return_value=basic), patch.object(
+                server, "_tracing", return_value=(None, None)):
+            self.service = server.Service(database)
+        self.enterContext(patch.object(server, "SERVICE", self.service))
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(http.server_close)
+        thread = Thread(target=http.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(http.shutdown)
+        self.connection = HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+        self.addCleanup(self.connection.close)
+
+    def request(self, method, path, body=None):
+        self.connection.request(method, path, json.dumps(body) if body is not None else None)
+        response = self.connection.getresponse()
+        return response.status, response.getheader("Content-Type"), response.read()
+
+    def request_json(self, method, path, body=None):
+        status, _, response = self.request(method, path, body)
+        self.assertEqual(status, 200, response)
+        return json.loads(response)
+
+    def test_dashboard_and_chat_use_the_same_real_service(self):
+        status, headers, document = self.request("GET", "/")
+        self.assertEqual((status, headers), (200, "text/html; charset=utf-8"))
+        self.assertIn(b"/web/style.css", document)
+        status, headers, _ = self.request("GET", "/web/app.js?v=1")
+        self.assertEqual((status, headers), (200, "text/javascript; charset=utf-8"))
+        dashboard = self.request_json("GET", "/data")
+        self.assertEqual(len(dashboard["weeks"]), 13)
+        self.assertTrue(dashboard["products"][0]["lanes"])
+        self.assertEqual(self.request_json("GET", "/health"), {"status": "ok"})
+        self.assertEqual(self.request("GET", "/web/../server.py")[0], 404)
+
+        before = self.request_json("GET", "/plan")
+        order = {"SupplierId": 1, "ProductId": 1, "WarehouseId": 1, "OrderWeek": 1, "Quantity": 300}
+        plan = {"orders": [order], "cost": 120}
+        draft = SimpleNamespace(ok=True, draft=her_draft("ex-02 closure"))
+        with patch("rulecast.message.interpret", return_value=draft), patch(
+                "rulecast.plans.solve_candidate", return_value=((), plan)) as solve:
+            proposal = self.request_json("POST", "/message", {"text": "No orders from Wiszelka in weeks 4–6."})
+        solve.assert_called_once()
+        self.assertEqual(proposal["type"], "proposal")
+        self.assertEqual(self.request_json("GET", "/plan"), before)
+        self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
+
+        approved = self.request_json("POST", "/approve")
+        self.assertEqual(approved["orders"], [order])
+        self.assertEqual(self.request_json("GET", "/plan"), approved)
+        self.assertEqual(self.request_json("GET", "/rules")["rules"][0]["rule_id"], "R1")
+        self.assertEqual(self.request_json("POST", "/reset"), {"status": "ok"})
+        self.assertEqual(self.request_json("GET", "/plan"), before)
+        self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
+
+    def test_approval_without_matching_candidate_does_not_activate_the_rule(self):
+        draft = her_draft("ex-02 closure")
+        resolution = resolve(draft, Catalog.load(self.service.db))
+        self.service.rules.add_pending(resolution)
+        response = self.request_json("POST", "/approve")
+        self.assertIn("No plan is ready", response["explanation"])
+        self.assertEqual(self.request_json("GET", "/rules"), {"rules": []})
