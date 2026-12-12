@@ -256,6 +256,33 @@ class HandleMessageTest(unittest.TestCase):
                             for p in result.resolution.problems))
         self.assertEqual(self.pending_rules(), 0)
 
+    def test_stated_facts_are_used_and_remembered(self):
+        country = lambda supplier, value: {  # noqa: E731
+            "field": "supplier.country", "entities": [{"entity_type": "supplier", "name": supplier}],
+            "value": value, "scope": "current_case", "source_refs": ["planner_message"]}
+        names = [catalog().suppliers[i.key[0]]["name"] for i in catalog().issues
+                 if (i.table, i.field) == ("Supplier", "Country")]
+        self.assertGreater(len(names), 1)
+        rule = her_draft("ex-11 country correction and clarified draft; original instruction remains in context")
+        first = self.send(FakeModel(self, dict(rule, data_facts=[country(names[0], "Vietnam")])),
+                          f"{names[0]} is in Vietnam. Use 45 days for products from Thailand.").reply
+        self.assertEqual(first["type"], "data_gap")
+        self.assertNotIn(names[0], first["text"])
+        self.assertTrue(all(name in first["text"] for name in names[1:]))
+        answer = {"schema_version": "1.0", "operations": [], "unresolved": [],
+                  "data_facts": [country(name, "Thailand") for name in names[1:]]}
+        second = self.send(FakeModel(self, answer), "They are in Thailand.").reply
+        self.assertEqual(second["type"], "proposal")
+        self.assertEqual(len(self.context()["confirmed_facts"]), len(names))
+        self.assertEqual(self.pending_rules(), 1)
+
+    def test_a_newer_fact_replaces_the_older_one(self):
+        from rulecast.message import merge_facts
+        fact = lambda value: {"field": "supplier.country", "value": value, "scope": "current_case",  # noqa: E731
+                              "entities": [{"entity_type": "supplier", "name": "Mekoralis Trading"}],
+                              "source_refs": ["planner_message"]}
+        self.assertEqual(merge_facts([fact("Laos")], [fact("Vietnam")], catalog()), [fact("Vietnam")])
+
     def test_invalid_body_is_declined_without_a_turn(self):
         result = handle_message({"text": 5}, database_path=self.db, catalog=catalog())
         self.assertEqual(result.reply["type"], "decline")
